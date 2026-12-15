@@ -164,3 +164,22 @@ O callback agora tenta reservar atomicamente o state OAuth com PATCH filtrado po
 ### 7. Validação técnica
 
 O ambiente de trabalho desta sessão não contém Deno nem dependências locais do projeto, e não há workflow de CI/teste automatizado na árvore da branch. Portanto, não foi possível executar `deno check`, `npm run build` ou testes automatizados. A revisão realizada é estática; os commits ainda exigem build/testes antes de qualquer deploy.
+
+
+### 8. Auditoria do callback ativo e endurecimento adicional — 2026-12-15
+
+A fonte publicada de `ml-callback` foi recuperada diretamente do projeto Supabase `kornjrboaxlatrtodtkf`: versão ativa 6. Ela confirma que a versão em produção ainda não valida `token.user_id` contra o comprador esperado antes do upsert. A versão publicada permanece inalterada.
+
+A versão revisada no branch `feat/ml-buying-sync-draft` recebeu validações adicionais:
+- `expires_in` deve ser inteiro, finito e maior que zero;
+- `offline_access` deve ser um escopo completo, separado por espaços, e não apenas uma substring;
+- a verificação do comprador continua anterior à persistência;
+- a reserva atômica do state continua exigindo exatamente uma linha atualizada.
+
+Revisão estática pós-commit confirmou a presença dessas quatro proteções no arquivo do branch. A versão ativa no Supabase ainda não as contém. Não houve deploy.
+
+O schema de produção foi consultado em modo somente leitura. `compras_ml` possui diversos campos NOT NULL além de `nro_requisicao` e `valor_operacao_cartao`, incluindo valores fiscais, frete, despesas, contadores e estados. Portanto, a prévia read-only não deve ser convertida diretamente em INSERT sem um mapeamento explícito e validado para todas as colunas obrigatórias e regras de negócio.
+
+O token armazenado para a empresa 104 foi confirmado por metadados somente: `ml_user_id=1496370419`, com expiração registrada em 2026-12-15 22:42:35 UTC na consulta. Nenhum valor de token foi lido ou exposto.
+
+**Bloqueios mantidos:** fonte de `ml-sync-orders-104` continua indisponível (arquivo vazio no retorno do Supabase); o frontend atual em `main` permanece em stand by e não chama a Edge Function; não há build/teste executado. Não fazer deploy, refresh de token, OAuth ou escrita de pedidos até resolver esses bloqueios e validar o comportamento completo.
