@@ -135,7 +135,10 @@ Deno.serve(async (req: Request) => {
       offset += results.length;
     }
 
-    if (pages >= MAX_PAGES && reportedTotal !== null && allOrders.length < reportedTotal) {
+    if (
+      pages >= MAX_PAGES &&
+      (reportedTotal === null ? allOrders.length % PAGE_SIZE === 0 : allOrders.length < reportedTotal)
+    ) {
       return json({ error: "Limite de paginação atingido; prévia incompleta descartada.", code: "PAGINATION_LIMIT" }, 502);
     }
 
@@ -146,15 +149,21 @@ Deno.serve(async (req: Request) => {
       return Number.isFinite(created) && created >= startMs && created < endMs;
     });
 
-    const existingResp = await fetch(
-      `${supabaseUrl}/rest/v1/compras_ml?empresa_id=eq.${COMPANY_ID}&select=ml_order_id,data_compra,status_conferencia&data_compra=gte.${encodeURIComponent(from)}&data_compra=lt.${encodeURIComponent(to)}&limit=10000`,
-      { headers: adminHeaders },
-    );
-    if (!existingResp.ok) return json({ error: "Falha ao consultar pedidos já cadastrados" }, 502);
-    const existingRows = await existingResp.json();
     const existing = new Map<string, { data_compra: string; status_conferencia: string }>();
-    for (const row of existingRows ?? []) {
-      if (row.ml_order_id) existing.set(String(row.ml_order_id), row);
+    const orderIds = [...new Set(inRange.map((order) => String(order.id)))];
+    for (let i = 0; i < orderIds.length; i += 100) {
+      const chunk = orderIds.slice(i, i + 100);
+      if (chunk.length === 0) continue;
+      const inFilter = `(${chunk.join(",")})`;
+      const existingResp = await fetch(
+        `${supabaseUrl}/rest/v1/compras_ml?empresa_id=eq.${COMPANY_ID}&select=ml_order_id,data_compra,status_conferencia&ml_order_id=in.${encodeURIComponent(inFilter)}&limit=1000`,
+        { headers: adminHeaders },
+      );
+      if (!existingResp.ok) return json({ error: "Falha ao consultar pedidos já cadastrados" }, 502);
+      const existingRows = await existingResp.json();
+      for (const row of existingRows ?? []) {
+        if (row.ml_order_id) existing.set(String(row.ml_order_id), row);
+      }
     }
 
     const seen = new Set<string>();
