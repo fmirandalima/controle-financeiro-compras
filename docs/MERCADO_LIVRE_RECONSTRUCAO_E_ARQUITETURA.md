@@ -146,3 +146,21 @@ O código atualmente recuperado de `src/components/PurchasesPage.tsx` não cont�
 - Ainda falta executar build TypeScript/Deno e testes automatizados/controlados; portanto, os commits são correções preparadas, não validação de produção.
 - A função ativa `ml-sync-orders-104` segue sem fonte recuperável via Supabase (metadado retornado com conteúdo vazio). Não substituir essa função sem obter seu código publicado ou uma exportação confiável.
 - Escopo permanece restrito à empresa 104. Empresa 001 e filiais não foram iniciadas.
+
+
+### 5. Reforço adicional do OAuth — uso único concorrente do state
+
+Commit posterior: `6c6626ffe089dd62adae2e301d618e1a863daa86`.
+
+O callback agora tenta reservar atomicamente o state OAuth com PATCH filtrado por `id` e `used_at=is.null`, exigindo exatamente uma linha retornada antes da troca do authorization code. Isso impede que duas chamadas concorrentes/replay do mesmo state avancem simultaneamente para a persistência de tokens. O verificador PKCE é mantido apenas em memória na requisição vencedora; no banco, o campo é limpo no momento da reserva. Se a troca falhar, o usuário precisa iniciar uma nova autorização.
+
+### 6. Verificação adicional do frontend e logs — 2026-12-15
+
+- A tela atual em `main` e na branch de trabalho `feat/ml-buying-sync-draft` mostra a integração automática em stand by e não contém chamada a `supabase.functions.invoke`.
+- Uma branch histórica `fix/mercado-livre-executor-ui-20261007` contém uma tela anterior que invoca `ml-sync-orders-104` e exibe o erro genérico. Ela também inclui controles para empresa 001, portanto não deve ser transplantada integralmente para o escopo atual.
+- Nos logs entre 17:00Z e 17:10Z, foi localizada uma leitura autenticada de perfil às 17:05:36Z (HTTP 200), sem registro de invocação da Edge Function nessa janela. Isso não prova que nunca houve invocação, apenas que não apareceu nessa janela consultada.
+- Consequência: não há atualmente um chamador ativo no código da branch de trabalho para corrigir a mensagem de transporte. A UX correta deverá ser implementada no componente/branch realmente publicado, com o escopo estrito da empresa 104. Não reativar a chamada para a função de produção enquanto o código dessa função permanecer indisponível.
+
+### 7. Validação técnica
+
+O ambiente de trabalho desta sessão não contém Deno nem dependências locais do projeto, e não há workflow de CI/teste automatizado na árvore da branch. Portanto, não foi possível executar `deno check`, `npm run build` ou testes automatizados. A revisão realizada é estática; os commits ainda exigem build/testes antes de qualquer deploy.
