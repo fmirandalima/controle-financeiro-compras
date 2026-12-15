@@ -219,3 +219,17 @@ Como referência, as fontes publicadas de `ml-status-104` (v2) e `ml-authorize-1
 **Limitação e próximo passo:** `get_edge_function` continua retornando `index.ts` vazio especificamente para `ml-sync-orders-104` (v8), embora os metadados e o hash da fonte estejam disponíveis. As branches e árvores históricas inspecionadas não contêm o código do executor; não há artefatos do GitHub Actions no repositório. Portanto, não editar/substituir a função ativa às cegas. Recuperar o fonte original (backup/exportação/cópia local confiável), corrigir o tratamento `OPTIONS` com retorno imediato e então validar separadamente o `POST` em ambiente controlado.
 
 Nenhuma função foi implantada, nenhum token foi renovado e nenhum pedido foi gravado nesta investigação.
+
+### 11. Rechecagem dos logs e busca ampliada do fonte — 2026-12-15 17:59 UTC
+
+Nova consulta somente leitura aos logs function_edge_logs, no intervalo de 2026-12-15 00:00 UTC a 17:59 UTC, filtrada pelo ID da função ativa:
+
+- Foram encontrados cinco eventos.
+- Todos foram requisições OPTIONS, todas com HTTP 546 e WORKER_RESOURCE_LIMIT.
+- A primeira ocorrência desse recorte foi às 12:36:00 UTC e a última às 16:55:58 UTC.
+- A duração média reportada foi de aproximadamente 140.651 ms.
+- Não apareceu POST nem outro método nesse recorte. Isso confirma que as tentativas observadas continuam parando no preflight; não prova ausência de tentativas fora da janela consultada.
+
+A busca do código foi ampliada para as onze branches atualmente listadas no repositório. O caminho convencional supabase/functions/ml-sync-orders-104/index.ts não existe em nenhuma delas; também não foi encontrado supabase/functions/ml-sync-orders/index.ts nas seis branches históricas adicionais verificadas. A recuperação via Supabase continua retornando o arquivo index.ts vazio para a versão ativa 8.
+
+**Estado após a rechecagem:** o bloqueio do executor permanece. A correção segura continua dependendo do fonte original ou de uma cópia confiável. Não criar um substituto por suposição, não implantar, não renovar tokens e não gravar pedidos. A branch main continua sem alterações.
