@@ -183,3 +183,21 @@ O schema de produção foi consultado em modo somente leitura. `compras_ml` poss
 O token armazenado para a empresa 104 foi confirmado por metadados somente: `ml_user_id=1496370419`, com expiração registrada em 2026-12-15 22:42:35 UTC na consulta. Nenhum valor de token foi lido ou exposto.
 
 **Bloqueios mantidos:** fonte de `ml-sync-orders-104` continua indisponível (arquivo vazio no retorno do Supabase); o frontend atual em `main` permanece em stand by e não chama a Edge Function; não há build/teste executado. Não fazer deploy, refresh de token, OAuth ou escrita de pedidos até resolver esses bloqueios e validar o comportamento completo.
+
+
+### 9. Rastreamento da versão histórica do executor — 2026-12-15
+
+Foi localizada a branch histórica `fix/mercado-livre-executor-ui-20261007` e auditado o commit `a44efcdf8b5a2bf4a3299887cce7611dc71fdf0f` (07/10/2026), cujo objetivo foi conectar o botão de importação ao executor seguro.
+
+O diff confirma que a interface:
+- restringia a execução automática ao código de empresa `104`;
+- obtinha a sessão Supabase e enviava o bearer token à função `ml-sync-orders-104`;
+- consultava uma janela de 30 dias;
+- esperava resposta com `ok`, `found`, `inserted`, `updated` e `errors`;
+- exibia diretamente `error.message` no aviso da tela, razão pela qual erros de transporte do SDK podiam aparecer como mensagem técnica genérica.
+
+A árvore completa do commit histórico `a44efcdf` foi inspecionada. Ela contém a implementação frontend, mas **não contém** `supabase/functions/ml-sync-orders-104` nem outro código de executor Edge Function. Logo, o histórico recuperado explica o contrato esperado pelo botão, mas não recupera a lógica de backend nem suas regras de gravação. A fonte ativa da função continua sem conteúdo retornado pela API de gestão Supabase.
+
+Não foi transplantada a tela histórica: ela possui fluxos de múltiplas empresas e sua integração automática está associada a uma estrutura de UI anterior. Não foi alterado frontend nesta etapa.
+
+**Próxima dependência objetiva:** obter o código-fonte original do executor a partir de um backup/exportação do projeto Supabase, artefato de deploy ou cópia local confiável. Sem esse fonte, não é seguro reconstruir o contrato de escrita apenas a partir do retorno esperado pelo frontend.
