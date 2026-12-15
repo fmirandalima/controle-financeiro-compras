@@ -1,0 +1,83 @@
+# Integração Mercado Livre — plano de reconstrução (rascunho)
+
+**Estado:** preparação em branch; não implantado; não executa refresh nem grava pedidos.
+
+## Escopo imediato — empresa 104
+
+- Empresa: código `104`, Bittar Neurociência.
+- Conta compradora Mercado Livre: usuário `1496370419`.
+- Período de validação inicial: 2026-10-01 00:00:00 até 2026-11-01 00:00:00, fuso America/Sao_Paulo; limite final exclusivo.
+- A API correta é `GET /orders/search?buyer={BUYER_ID}`, não `seller=`.
+- Aplicar os filtros `order.date_created.from` e `order.date_created.to`, paginação por `limit/offset` e filtro local final para manter o intervalo semiaberto.
+- Existem oito `ml_order_id` para a empresa 104 nesse período. A chave de idempotência é `(empresa_id, ml_order_id)`, protegida pelo índice único `ux_compras_ml_order`.
+- Os oito registros existentes permanecem inalterados e devem aparecer como `EXISTENTE` na prévia.
+- A Edge Function atualmente ativa `ml-sync-orders-104` não teve seu fonte recuperado. O repositório não contém a implementação anterior. Este rascunho substitui a suposição de que ela possa ser chamada com segurança.
+
+## Proteções obrigatórias
+
+1. Autenticar usuário Supabase e exigir perfil administrador.
+2. Validar que a empresa 104 está associada ao usuário Mercado Livre esperado.
+3. Nunca retornar access token, refresh token, client secret, dados pessoais de comprador ou endereço na resposta/log.
+4. Se `expires_at` estiver vencido, retornar `TOKEN_EXPIRED` e parar. Não tentar refresh implicitamente.
+5. O refresh token é rotativo e de uso único. A renovação exige aprovação explícita, exclusão mútua por conta e persistência atômica do par novo access/refresh token.
+6. A função de prévia só consulta Mercado Livre e Supabase. Não executa INSERT, UPDATE, DELETE, RPC de gravação, nem altera `integracoes_empresa`.
+7. A função de importação/commit será uma etapa separada, após prévia revisada e autorização expressa.
+8. Rejeitar intervalos inválidos e limitar duração/paginação para evitar chamadas excessivas.
+9. A resposta de prévia deve separar novos, já existentes e registros fora do intervalo; não deve afirmar que um pedido será importado até validar o mapeamento de campos.
+10. Não gravar automaticamente `nro_requisicao=0` sem confirmação da regra de negócio. A coluna é obrigatória no schema atual e isso precisa ser uma decisão explícita para a carga automática.
+
+## Mapeamento preliminar dos campos
+
+| Mercado Livre | compras_ml | Observação |
+|---|---|---|
+| `id` | `ml_order_id` | Identificador primário externo |
+| `pack_id` | `ml_pack_id` | Pode ser nulo |
+| `date_created` | `data_compra` | Timestamp original |
+| `date_closed` | `ml_date_closed` | Quando disponível |
+| `date_last_updated` | `ml_last_updated` | Quando disponível |
+| `status` | `ml_status` | Não confundir com status de conferência interno |
+| `status_detail` | `ml_status_detail` | Normalizar objeto/string conforme resposta real |
+| `buyer.id` | `ml_buyer_id` | Deve coincidir com a conta conectada |
+| `seller.id` | `ml_seller_id` | Vendedor da compra |
+| `currency_id` | `ml_currency_id` | Esperado BRL, mas validar |
+| `paid_amount` | `ml_paid_amount` | Valor efetivamente pago |
+| `shipping.id` | `ml_shipping_id` | Pode ser nulo |
+| `tags` | `ml_tags` | Confirmar formato/tipo no schema antes de persistir |
+| `paid_amount` | `valor_operacao_cartao` | Apenas candidato; confirmar regra contábil antes do commit |
+
+Campos internos como `nro_requisicao`, `nro_oc`, `cartao`, `status_conferencia`, `mercado_entregue` e status de ERP não devem ser inferidos de forma silenciosa. Precisam de defaults aprovados e/ou regra de negócio.
+
+## Empresa 001 — arquitetura futura (não implementar nesta etapa)
+
+Empresa existente no banco: código `001`, Instituto João Bittar. O usuário informou que haverá outra conta Mercado Livre, usada pela matriz e filiais.
+
+O modelo atual `integracoes_ml_tokens` tem uma linha única por `empresa_id`. Isso não representa corretamente uma conta Mercado Livre compartilhada por várias empresas. Para 001, propor:
+
+- `integracoes_ml_accounts`: uma linha por conta autorizada do Mercado Livre; guardar `ml_user_id`, credencial da aplicação por referência segura e tokens protegidos.
+- `integracoes_ml_account_companies`: relacionamento N:N entre conta Mercado Livre e empresas; incluir vínculo matriz/filial, vigência, ativo e regra de atribuição.
+- `compras_ml`: manter `empresa_id` como entidade legal que efetivamente realizou/recebeu a compra e adicionar referência à conta Mercado Livre que originou o pedido.
+- Idempotência por `(ml_account_id, ml_order_id)` para impedir que a mesma ordem seja importada duas vezes em empresas diferentes.
+- Separar autenticação da conta (uma vez) de distribuição contábil/fiscal do pedido (empresa matriz ou filial).
+- Se o pedido não trouxer identificador confiável da filial, enviar para fila de classificação manual; não deduzir filial apenas pelo nome, cidade ou endereço parcial.
+- Não compartilhar tokens entre 104 e 001. Cada conta terá credenciais, rotação, logs e estado de conexão independentes.
+
+### Regra de atribuição a confirmar antes do desenho final de 001
+
+Prioridade recomendada: CNPJ/identificador fiscal do destinatário quando disponível e validado; em seguida uma regra explícita de endereço/centro de recebimento previamente cadastrada; por último, classificação manual. O campo exato disponível no payload de compra precisa ser confirmado com uma amostra real autorizada antes de fechar a implementação.
+
+## Divergências identificadas entre repositório e produção
+
+- O SQL histórico do repositório descreve `compras_ml.empresa_id` como bigint, mas o banco ativo usa UUID e a FK aponta para `empresas(id)`.
+- O SQL histórico não contém vários campos ML presentes na produção.
+- Portanto, migrations históricas não devem ser reaplicadas como se fossem o schema atual. A próxima migration precisa ser incremental, gerada a partir do schema ativo e revisada.
+- O código atual de `ml-authorize-104` e `ml-callback` fixa o UUID da empresa 104 e variáveis `ML_104_*`. Não é reutilizável para múltiplas empresas/contas sem refatoração.
+- `ml-status-104` informa conectado pela existência da linha de token, sem validar `expires_at`. A checagem precisa considerar expiração e estado real da credencial.
+
+## Sequência de entrega
+
+1. Revisar o código de prévia em branch e validar compilação/testes.
+2. Aprovar separadamente o refresh da conta 104 (sem importar).
+3. Executar prévia real para outubro/2026 e comparar os oito IDs conhecidos.
+4. Revisar diferenças e o mapeamento contábil.
+5. Aprovar separadamente a implantação e, depois, a gravação.
+6. Só então iniciar a modelagem/migração da arquitetura multiempresa para 001.
