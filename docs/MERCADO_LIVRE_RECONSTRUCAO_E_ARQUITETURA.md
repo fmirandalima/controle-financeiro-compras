@@ -256,3 +256,21 @@ Nova conferência somente leitura:
 **Próxima etapa de recuperação:** conectar a integração Vercel já sugerida para esta conta e consultar o deployment associado ao domínio de teste. Em paralelo, a fonte do executor deve ser recuperada do histórico/artefato de deploy do Supabase, se disponível no painel/conta, ou de uma cópia confiável. Até lá, manter a função ativa intacta.
 
 Nenhum deploy, refresh de token, OAuth, escrita em pedidos ou alteração de `main` foi realizado nesta rechecagem.
+
+
+### 14. Auditoria adicional de histórico, artefatos e estado do projeto — 2026-12-15 18:25 UTC
+
+Foi ampliada a busca para fontes de nuvem e histórico do próprio repositório:
+
+- GitHub Actions: a API retornou zero execuções de workflow e zero artefatos disponíveis. A pasta `.github/workflows` não existe na branch consultada.
+- Histórico por caminho: a consulta de commits para `supabase/functions/ml-sync-orders-104/index.ts` retornou lista vazia. Não há registro de commit desse caminho no histórico acessível do repositório.
+- Releases: a consulta retornou zero releases publicados.
+- Branches GitHub: foram listadas 11 branches; a branch de trabalho segue separada da `main`.
+- Diretório `supabase/functions` na branch de trabalho: contém somente `ml-callback` e `ml-sync-preview`; não contém o executor original.
+- Supabase: projeto `conciliacao-conta-simples` está `ACTIVE_HEALTHY`; não há branches de desenvolvimento Supabase. A função `ml-sync-orders-104` segue ACTIVE v8, `verify_jwt=true`, com hash de fonte registrado, mas o conteúdo retornado de `index.ts` continua vazio.
+- Logs: consulta adicional entre 17:30 e 18:25 UTC não retornou novos eventos correlacionados à função. Isso significa apenas que não houve evento correspondente nesse recorte, não que a função tenha sido corrigida ou chamada com sucesso.
+- Vercel: a consulta ao diretório de integrações informa que o plugin Vercel está disponível, porém `installed=false`. A sugestão anterior permanece registrada; não foi repetida. Sem a conexão, não há acesso aos deployments privados do projeto para relacionar o domínio ao commit publicado.
+
+**Conclusão desta rodada:** os caminhos GitHub Actions, histórico Git por caminho, releases e branches Supabase não forneceram uma cópia do executor. O bloqueio continua sendo a fonte original da função ativa e a identificação verificável do deployment Vercel. Não há justificativa técnica para substituir o executor às cegas.
+
+Nenhuma alteração no banco, função publicada, token, pedido, deployment ou branch `main` foi realizada. A documentação foi atualizada apenas nesta branch de trabalho.
