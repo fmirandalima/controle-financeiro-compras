@@ -242,3 +242,17 @@ Também foi realizada busca global no GitHub conectado pelo identificador exato 
 **Limite de conclusão:** não foi recuperado o fonte original, nem identificado um backup/artefato confiável. A hipótese operacional continua sendo travamento no caminho de inicialização/OPTIONS da versão ativa 8, mas a linha exata responsável só poderá ser determinada com o código publicado ou logs internos mais detalhados.
 
 **Segurança e escopo:** não houve leitura de valores de tokens, renovação, nova autorização, implantação ou gravação de pedidos. A investigação continua limitada à empresa 104; `main` permanece inalterada.
+
+### 13. Rechecagem das fontes em nuvem e situação do Vercel — 2026-12-15
+
+Nova conferência somente leitura:
+
+- GitHub: a branch `feat/ml-buying-sync-draft` continua existente. Os arquivos `supabase/functions/ml-sync-preview/index.ts` e `supabase/functions/ml-callback/index.ts` foram recuperados do próprio branch; são código de preparação e continuam não implantados.
+- Supabase: `ml-sync-orders-104` permanece ACTIVE, versão 8, com `verify_jwt=true`. O metadado expõe `source_sha256=985db298f6e00b1f532f98d54c9e6052d03b6c0e63d822b97c484f5b64164678`, mas a leitura da função continua retornando `files: [{ name: "index.ts", content: "" }]`. O projeto não lista branches de desenvolvimento Supabase neste momento.
+- O hash de fonte e o estado ACTIVE confirmam que existe uma versão implantada registrada, mas não permitem reconstruir o conteúdo TypeScript. Não tentar decodificar ou substituir a função com base apenas no hash.
+- Vercel: a integração Vercel ainda aparece como não instalada/conectada no ambiente de ferramentas desta conversa. Por isso, não foi possível consultar projetos, deployments, domínios ou associar o endereço de teste `controle-financeiro-compras-9vho.vercel.app` a um commit/branch. O endereço continua sendo tratado como URL de teste informada pelo usuário, sem afirmar qual código está publicado.
+- A busca por `vercel.json` e `supabase/config.toml` na raiz da branch não encontrou esses arquivos nos caminhos consultados; isso, por si só, não identifica a configuração de deploy nem substitui a inspeção do projeto Vercel.
+
+**Próxima etapa de recuperação:** conectar a integração Vercel já sugerida para esta conta e consultar o deployment associado ao domínio de teste. Em paralelo, a fonte do executor deve ser recuperada do histórico/artefato de deploy do Supabase, se disponível no painel/conta, ou de uma cópia confiável. Até lá, manter a função ativa intacta.
+
+Nenhum deploy, refresh de token, OAuth, escrita em pedidos ou alteração de `main` foi realizado nesta rechecagem.
