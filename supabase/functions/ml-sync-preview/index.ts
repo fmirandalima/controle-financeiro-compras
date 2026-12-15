@@ -2,8 +2,22 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  // Supabase JS v2 can send these headers during its browser preflight.
+  "Access-Control-Allow-Headers": [
+    "authorization",
+    "x-client-info",
+    "apikey",
+    "content-type",
+    "x-supabase-api-version",
+    "x-supabase-client-platform",
+    "x-supabase-client-platform-version",
+    "x-supabase-client-runtime",
+    "x-supabase-client-runtime-version",
+    "x-requested-with",
+  ].join(", "),
   "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Max-Age": "86400",
+  "Vary": "Origin, Access-Control-Request-Headers",
 };
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -41,7 +55,10 @@ function validIso(value: unknown): value is string {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  // Preflight must be answered before auth, database access, or upstream calls.
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
   if (req.method !== "POST") return json({ error: "Método não permitido" }, 405);
 
   try {
@@ -214,9 +231,12 @@ Deno.serve(async (req: Request) => {
       refresh_attempted: false,
     });
   } catch (error) {
-    console.error("ml-sync-preview error", {
-      message: error instanceof Error ? error.message : "unknown",
-    });
-    return json({ error: "Erro interno ao preparar prévia" }, 500);
+    const message = error instanceof Error ? error.message : "unknown";
+    // Do not log credentials, request headers, or upstream response bodies.
+    console.error("ml-sync-preview error", { message });
+    return json({
+      error: "Não foi possível concluir a prévia por uma falha interna de comunicação.",
+      code: "PREVIEW_INTERNAL_ERROR",
+    }, 500);
   }
 });
