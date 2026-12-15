@@ -274,3 +274,23 @@ Foi ampliada a busca para fontes de nuvem e histórico do próprio repositório:
 **Conclusão desta rodada:** os caminhos GitHub Actions, histórico Git por caminho, releases e branches Supabase não forneceram uma cópia do executor. O bloqueio continua sendo a fonte original da função ativa e a identificação verificável do deployment Vercel. Não há justificativa técnica para substituir o executor às cegas.
 
 Nenhuma alteração no banco, função publicada, token, pedido, deployment ou branch `main` foi realizada. A documentação foi atualizada apenas nesta branch de trabalho.
+
+### 10. Auditoria das rotinas de lançamento e schema ativo — 2026-12-15
+
+Consulta somente leitura ao schema de produção e às definições das RPCs criar_lancamento_compra e atualizar_lancamento_compra.
+
+**Schema ativo de compras_ml:**
+- Campos obrigatórios sem default confirmados: empresa_id (UUID), nro_requisicao (integer), data_compra (timestamptz) e valor_operacao_cartao (numeric).
+- Os demais campos NOT NULL consultados possuem defaults ativos, incluindo valor_nf_total, frete, desconto, despesas, IPI, status_conferencia, status_erp, cartao, status_entrega, contadores e flags.
+- Campos ML disponíveis incluem ml_order_id, ml_pack_id, ml_status, ml_status_detail, ml_buying_mode, ml_currency_id, ml_buyer_id, ml_seller_id, ml_shipping_id, ml_tags, ml_paid_amount, ml_date_closed, ml_last_updated, ml_resumo_financeiro, ml_coupon_amount, ml_discount_amount e ml_coupon_id.
+
+**Comportamento crítico das RPCs:**
+- A RPC criar_lancamento_compra faz upsert lógico por (empresa_id, ml_order_id): se encontrar o pedido, atualiza campos operacionais do lançamento existente; se não encontrar, insere.
+- A rotina exige nro_requisicao, data_compra, valor_operacao_cartao e empresa. Ela não é uma simples rotina neutra de ingestão de dados ML.
+- Quando p_cartao=true, a RPC tenta associar automaticamente uma linha da tabela transacoes à compra por empresa, dia e valor aproximado. Quando p_cartao=false, pode remover associação anterior da transação vinculada à compra.
+- A rotina também define/atualiza campos operacionais como status ERP, cartão, OC, observação e dados de auditoria. Portanto, chamá-la automaticamente sem decisão de negócio pode alterar conciliação financeira e lançamentos existentes.
+- Foram encontradas várias sobrecargas históricas/ativas de criar_lancamento_compra e atualizar_lancamento_compra; a assinatura e os argumentos exatos precisam ser fixados antes de qualquer chamada.
+
+**Decisão técnica:** não usar essas RPCs como mecanismo automático de sincronização ML até que as regras de nro_requisicao, valor_operacao_cartao, cartao, associação com transacoes e atualização de registros existentes sejam aprovadas. O executor deverá separar ingestão técnica de pedido ML de conciliação/lançamento financeiro, preservando os registros existentes. Não executar gravações nesta etapa.
+
+**Vercel:** em 2026-12-15, o diretório de integrações desta sessão ainda informa o conector Vercel como não instalado, embora o usuário tenha informado que liberou a conexão. A URL pública de teste previamente informada não pôde ser inspecionada pelo navegador disponível. Não presumir qual commit está publicado nem iniciar deploy pela Vercel sem acesso confirmado ao projeto/deployment.
