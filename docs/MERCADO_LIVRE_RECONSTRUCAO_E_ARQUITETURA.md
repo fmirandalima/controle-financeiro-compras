@@ -201,3 +201,21 @@ A árvore completa do commit histórico `a44efcdf` foi inspecionada. Ela contém
 Não foi transplantada a tela histórica: ela possui fluxos de múltiplas empresas e sua integração automática está associada a uma estrutura de UI anterior. Não foi alterado frontend nesta etapa.
 
 **Próxima dependência objetiva:** obter o código-fonte original do executor a partir de um backup/exportação do projeto Supabase, artefato de deploy ou cópia local confiável. Sem esse fonte, não é seguro reconstruir o contrato de escrita apenas a partir do retorno esperado pelo frontend.
+
+
+### 10. Diagnóstico conclusivo do preflight da função ativa — 2026-12-15
+
+- Consulta somente leitura aos logs unificados do projeto Supabase no intervalo de 2026-12-14 17:37 UTC a 2026-12-15 17:37 UTC encontrou seis invocações de `/functions/v1/ml-sync-orders-104`.
+- As seis foram `OPTIONS`; não apareceu nenhuma chamada `POST` à função no intervalo.
+- Todas terminaram com HTTP `546` e `WORKER_RESOURCE_LIMIT`.
+- Tempos observados: aproximadamente 102 a 150,6 segundos; as duas tentativas mais recentes duraram cerca de 150 segundos.
+- Os logs de runtime associam as tentativas ao motivo de encerramento `WallClockTime`. O runtime inicializou e encerrou a execução, mas não registrou mensagens de aplicação entre boot e shutdown.
+- Os atributos consultados não trouxeram os valores de `Origin` nem dos cabeçalhos de preflight; não é possível concluir quais valores o navegador enviou.
+
+**Conclusão técnica:** a falha observada acontece antes do `POST` de sincronização. O preflight `OPTIONS` chega ao runtime da Edge Function e fica bloqueado até o limite de tempo. Isso não é comportamento normal de preflight CORS e aponta prioritariamente para o caminho `OPTIONS`/inicialização do handler da função ativa. Não há evidência nesses registros de chamada à API do Mercado Livre durante essas tentativas.
+
+Como referência, as fontes publicadas de `ml-status-104` (v2) e `ml-authorize-104` (v6) foram recuperadas. Ambas retornam imediatamente uma resposta simples para `OPTIONS`, antes de autenticação, leitura do corpo, acesso ao banco ou chamadas externas. Esse é o padrão mínimo a aplicar no executor, preservando os cabeçalhos CORS necessários ao frontend.
+
+**Limitação e próximo passo:** `get_edge_function` continua retornando `index.ts` vazio especificamente para `ml-sync-orders-104` (v8), embora os metadados e o hash da fonte estejam disponíveis. As branches e árvores históricas inspecionadas não contêm o código do executor; não há artefatos do GitHub Actions no repositório. Portanto, não editar/substituir a função ativa às cegas. Recuperar o fonte original (backup/exportação/cópia local confiável), corrigir o tratamento `OPTIONS` com retorno imediato e então validar separadamente o `POST` em ambiente controlado.
+
+Nenhuma função foi implantada, nenhum token foi renovado e nenhum pedido foi gravado nesta investigação.
