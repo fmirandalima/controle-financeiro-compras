@@ -233,3 +233,12 @@ Nova consulta somente leitura aos logs function_edge_logs, no intervalo de 2026-
 A busca do código foi ampliada para as onze branches atualmente listadas no repositório. O caminho convencional supabase/functions/ml-sync-orders-104/index.ts não existe em nenhuma delas; também não foi encontrado supabase/functions/ml-sync-orders/index.ts nas seis branches históricas adicionais verificadas. A recuperação via Supabase continua retornando o arquivo index.ts vazio para a versão ativa 8.
 
 **Estado após a rechecagem:** o bloqueio do executor permanece. A correção segura continua dependendo do fonte original ou de uma cópia confiável. Não criar um substituto por suposição, não implantar, não renovar tokens e não gravar pedidos. A branch main continua sem alterações.
+### 12. Auditoria dos logs de runtime e busca global complementar — 2026-12-15
+
+Foi feita uma consulta adicional aos logs `function_logs` do dia 2026-12-15, em modo somente leitura. Para a função `ml-sync-orders-104`, os eventos correlacionados mostram inicializações rápidas do runtime (boot reportado em aproximadamente 17–25 ms) seguidas de encerramentos (`shutdown`), sem mensagem de aplicação do executor. Isso é compatível com o padrão já observado de execução que não conclui o preflight; os logs, isoladamente, não revelam qual instrução do código está bloqueando.
+
+Também foi realizada busca global no GitHub conectado pelo identificador exato `ml-sync-orders-104` e por combinações de termos de integração. Não foi encontrado código correspondente ao executor deste repositório. Resultados de outros repositórios/projetos foram descartados por não haver evidência de vínculo com este sistema.
+
+**Limite de conclusão:** não foi recuperado o fonte original, nem identificado um backup/artefato confiável. A hipótese operacional continua sendo travamento no caminho de inicialização/OPTIONS da versão ativa 8, mas a linha exata responsável só poderá ser determinada com o código publicado ou logs internos mais detalhados.
+
+**Segurança e escopo:** não houve leitura de valores de tokens, renovação, nova autorização, implantação ou gravação de pedidos. A investigação continua limitada à empresa 104; `main` permanece inalterada.
