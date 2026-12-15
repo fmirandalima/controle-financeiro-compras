@@ -108,3 +108,41 @@ Foi verificada a tabela `public.empresas` no Supabase ativo, sem alteração de 
 - A auditoria foi somente leitura: nenhum CNPJ, cidade, cadastro ou vínculo foi alterado.
 
 **Regra de roteamento técnica:** comparar o CNPJ completo (14 dígitos) quando o documento fiscal fornecer o destinatário; conferir a cidade/UF do endereço de entrega contra o cadastro; para CNPJ repetido em vários endereços físicos, exigir CEP/logradouro ou regra de local de recebimento; para ausência/divergência, deixar em revisão manual. A raiz de 8 dígitos serve para identificar o grupo econômico, não para escolher a filial, pois todas as filiais compartilham a mesma raiz.
+
+
+## Correções preparadas em branch — 2026-12-15
+
+Branch de trabalho: `feat/ml-buying-sync-draft`. Nenhuma alteração foi implantada no Supabase e a branch `main` permanece intocada.
+
+### 1. Preflight CORS da prévia
+
+Arquivo: `supabase/functions/ml-sync-preview/index.ts`.
+
+- O handler `OPTIONS` responde imediatamente com HTTP 204, sem autenticação, consultas ao banco ou chamadas externas.
+- Foram ampliados os cabeçalhos permitidos para cobrir os cabeçalhos usuais do cliente Supabase JS, incluindo os metadados de plataforma/runtime.
+- Adicionados `Access-Control-Max-Age` e `Vary`.
+- Erros internos retornam código estável `PREVIEW_INTERNAL_ERROR`; logs não incluem cabeçalhos, tokens ou corpos externos.
+- Esta alteração corrige o código da função de prévia no repositório; não corrige a função ativa `ml-sync-orders-104`, cujo código-fonte não foi recuperado.
+
+### 2. Proteção da conta no callback OAuth
+
+Arquivo criado: `supabase/functions/ml-callback/index.ts`.
+
+- Antes de persistir credenciais, compara o `user_id` devolvido pela troca do authorization code com o comprador esperado da empresa 104 (`1496370419`).
+- Se houver divergência, consome/invalida o estado OAuth, registra apenas IDs de conta (nunca tokens), retorna HTTP 409 e não grava nem substitui credenciais.
+- A validação ocorre antes do upsert em `integracoes_ml_tokens`.
+- A mensagem informa que a conta divergiu e que nenhum token foi salvo/substituído.
+
+**Importante:** é uma versão revisada no GitHub, não publicada. O callback ativo no Supabase continua na versão 6 até autorização e deploy separados. A implementação ainda precisa de teste de concorrência/uso único do state e teste de integração controlado.
+
+### 3. Erro genérico de sincronização no frontend
+
+O código atualmente recuperado de `src/components/PurchasesPage.tsx` não contém chamada à Edge Function nem tratamento da mensagem `Failed to send a request to the Edge Function`; o integrador está explicitamente desativado em stand by. A busca de código também não localizou o chamador ativo. Por isso, não foi seguro alterar um ponto de interface presumido. Para concluir a correção da mensagem é necessário recuperar a versão do frontend que está efetivamente publicada ou localizar o componente/chamador correto. A correção deverá distinguir: falha de conexão/timeout, sessão expirada (401), falta de permissão (403), conta divergente (409), falha do Mercado Livre (502) e erro interno (500).
+
+### 4. Validação e limites atuais
+
+- Não houve deploy, refresh de token, nova autorização OAuth, INSERT/UPDATE/DELETE de pedidos ou alteração de dados de produção.
+- A prévia continua sem implantação e não foi executada contra a API.
+- Ainda falta executar build TypeScript/Deno e testes automatizados/controlados; portanto, os commits são correções preparadas, não validação de produção.
+- A função ativa `ml-sync-orders-104` segue sem fonte recuperável via Supabase (metadado retornado com conteúdo vazio). Não substituir essa função sem obter seu código publicado ou uma exportação confiável.
+- Escopo permanece restrito à empresa 104. Empresa 001 e filiais não foram iniciadas.
