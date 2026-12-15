@@ -46,6 +46,24 @@ Deno.serve(async (req: Request) => {
     ) return respond("<h2>Estado OAuth inválido ou expirado.</h2>", 400);
     if (!oauthState.code_verifier) return respond("<h2>Estado OAuth sem verificador PKCE.</h2>", 400);
 
+    // Atomically claim the one-time OAuth state before exchanging the code.
+    // A concurrent/replayed callback cannot persist a second account's credentials.
+    const claimResp = await fetch(
+      `${supabaseUrl}/rest/v1/integracoes_ml_oauth_states?id=eq.${encodeURIComponent(oauthState.id)}&used_at=is.null`,
+      {
+        method: "PATCH",
+        headers: { ...apiHeaders, Prefer: "return=representation" },
+        body: JSON.stringify({ used_at: new Date().toISOString(), code_verifier: null }),
+      },
+    );
+    if (!claimResp.ok) return respond("<h2>Não foi possível reservar o estado desta autorização. Reinicie o processo.</h2>", 409);
+    const claimed = await claimResp.json();
+    if (!Array.isArray(claimed) || claimed.length !== 1) {
+      return respond("<h2>Esta autorização já foi utilizada ou expirou. Reinicie o processo.</h2>", 409);
+    }
+    // Keep the verifier only in this request's memory; it is no longer reusable in the database.
+    const codeVerifier = oauthState.code_verifier;
+
     const tokenResp = await fetch("https://api.mercadolibre.com/oauth/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
@@ -55,7 +73,7 @@ Deno.serve(async (req: Request) => {
         client_secret: clientSecret,
         code,
         redirect_uri: redirectUri,
-        code_verifier: oauthState.code_verifier,
+        code_verifier: codeVerifier,
       }),
     });
     const raw = await tokenResp.text();
@@ -72,14 +90,6 @@ Deno.serve(async (req: Request) => {
     // Critical account binding: reject a different browser session/account BEFORE token persistence.
     const returnedBuyerId = String(token?.user_id ?? "");
     if (returnedBuyerId !== expectedBuyerId) {
-      await fetch(
-        `${supabaseUrl}/rest/v1/integracoes_ml_oauth_states?id=eq.${encodeURIComponent(oauthState.id)}`,
-        {
-          method: "PATCH",
-          headers: { ...apiHeaders, Prefer: "return=minimal" },
-          body: JSON.stringify({ used_at: new Date().toISOString(), code_verifier: null }),
-        },
-      );
       console.warn("ml-callback buyer mismatch", {
         company: "104",
         expected_buyer_id: expectedBuyerId,
@@ -109,17 +119,6 @@ Deno.serve(async (req: Request) => {
     );
     if (!upsertResp.ok) return respond("<h2>Autorização recebida, mas não foi possível salvar a conexão.</h2>", 500);
 
-    const stateUpdate = await fetch(
-      `${supabaseUrl}/rest/v1/integracoes_ml_oauth_states?id=eq.${encodeURIComponent(oauthState.id)}`,
-      {
-        method: "PATCH",
-        headers: { ...apiHeaders, Prefer: "return=minimal" },
-        body: JSON.stringify({ used_at: new Date().toISOString(), code_verifier: null }),
-      },
-    );
-    if (!stateUpdate.ok) {
-      return respond("<h2>Conexão salva, mas não foi possível finalizar o estado OAuth.</h2>", 500);
-    }
     return respond("<h2>Mercado Livre conectado com sucesso à empresa 104.</h2><p>Conta compradora validada. Você pode fechar esta janela.</p>");
   } catch (err) {
     console.error("ml-callback unexpected error", {
