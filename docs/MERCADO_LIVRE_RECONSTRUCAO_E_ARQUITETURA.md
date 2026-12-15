@@ -94,3 +94,17 @@ A regra funcional (CNPJ + cidade/endereço) está definida. O mapeamento dos cam
 4. Revisar diferenças e o mapeamento contábil.
 5. Aprovar separadamente a implantação e, depois, a gravação.
 6. Só então iniciar a modelagem/migração da arquitetura multiempresa para 001.
+
+
+### Auditoria cadastral da matriz e filiais — consulta somente leitura em 2026-12-15
+
+Foi verificada a tabela `public.empresas` no Supabase ativo, sem alteração de dados.
+
+- A raiz de CNPJ informada/identificada para o grupo Instituto Pater / Instituto João Bittar é `21289889`.
+- Foram encontrados 146 registros com essa raiz; todos têm 14 dígitos e passaram no cálculo dos dois dígitos verificadores do CNPJ.
+- Há 144 CNPJs completos distintos. A repetição restante está associada a três cadastros da unidade Campo Grande com o mesmo CNPJ e mesma cidade; isso pode representar locais operacionais sob a mesma pessoa jurídica, e não três empresas fiscais distintas. O roteamento deve resolver primeiro por CNPJ e, se houver vários destinos físicos na mesma cidade, usar CEP/logradouro ou regra da unidade; não escolher arbitrariamente.
+- Dois cadastros com essa raiz estão sem `cidade_uf`: código 012 (Instituto Pater) e código 153 (São Paulo-SP). Precisam de complemento cadastral antes de permitir roteamento automático baseado em cidade.
+- A empresa 001 está cadastrada como matriz, em Uberlândia/MG, e seu CNPJ compartilha a raiz acima.
+- A auditoria foi somente leitura: nenhum CNPJ, cidade, cadastro ou vínculo foi alterado.
+
+**Regra de roteamento técnica:** comparar o CNPJ completo (14 dígitos) quando o documento fiscal fornecer o destinatário; conferir a cidade/UF do endereço de entrega contra o cadastro; para CNPJ repetido em vários endereços físicos, exigir CEP/logradouro ou regra de local de recebimento; para ausência/divergência, deixar em revisão manual. A raiz de 8 dígitos serve para identificar o grupo econômico, não para escolher a filial, pois todas as filiais compartilham a mesma raiz.
