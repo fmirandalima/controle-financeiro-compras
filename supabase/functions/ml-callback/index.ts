@@ -83,7 +83,14 @@ Deno.serve(async (req: Request) => {
 
     const expiresIn = Number(token?.expires_in || 0);
     const scope = typeof token?.scope === "string" ? token.scope : "";
-    if (!token?.access_token || !token?.refresh_token || !expiresIn || !scope.includes("offline_access")) {
+    if (
+      !token?.access_token ||
+      !token?.refresh_token ||
+      !Number.isFinite(expiresIn) ||
+      !Number.isInteger(expiresIn) ||
+      expiresIn <= 0 ||
+      !scope.split(/\s+/).includes("offline_access")
+    ) {
       return respond("<h2>O Mercado Livre não concedeu a conexão offline esperada.</h2>", 502);
     }
 
