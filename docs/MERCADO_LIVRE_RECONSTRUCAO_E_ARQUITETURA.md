@@ -58,12 +58,25 @@ O modelo atual `integracoes_ml_tokens` tem uma linha única por `empresa_id`. Is
 - `compras_ml`: manter `empresa_id` como entidade legal que efetivamente realizou/recebeu a compra e adicionar referência à conta Mercado Livre que originou o pedido.
 - Idempotência por `(ml_account_id, ml_order_id)` para impedir que a mesma ordem seja importada duas vezes em empresas diferentes.
 - Separar autenticação da conta (uma vez) de distribuição contábil/fiscal do pedido (empresa matriz ou filial).
+- A conta da empresa 001 será única para compras realizadas em nome da matriz e das filiais. A separação contábil/fiscal será feita por pedido, com base no endereço de entrega (especialmente a cidade da filial) e no CNPJ correspondente.
+- Criar cadastro de roteamento por empresa: CNPJ(s) válidos, cidade/UF normalizadas, endereço/CEP opcional para desempate, vigência e prioridade. Não deixar regras de cidade soltas no código.
+- Regra de atribuição: (1) identificar CNPJ do destinatário/faturamento no payload ou documento fiscal e cruzar com cadastro de CNPJs; (2) validar cidade/UF e, quando necessário, CEP/logradouro contra o cadastro da filial; (3) atribuir somente se os critérios forem consistentes. Divergência entre CNPJ e cidade, CNPJ ausente, ou mais de uma filial possível => fila de revisão manual.
+- A cidade será critério de roteamento/validação, mas não deverá substituir o CNPJ quando o documento fiscal identificar claramente a pessoa jurídica compradora. A cidade sozinha pode ser ambígua.
+- Não presumir que a API de pedidos sempre fornece CNPJ do destinatário. Antes de fechar o parser, inspecionar uma amostra real autorizada do payload e, se necessário, relacionar a ordem a nota/documento fiscal ou dados de envio obtidos por endpoint autorizado.
 - Se o pedido não trouxer identificador confiável da filial, enviar para fila de classificação manual; não deduzir filial apenas pelo nome, cidade ou endereço parcial.
 - Não compartilhar tokens entre 104 e 001. Cada conta terá credenciais, rotação, logs e estado de conexão independentes.
 
-### Regra de atribuição a confirmar antes do desenho final de 001
+### Regra de atribuição definida pelo usuário para 001
 
-Prioridade recomendada: CNPJ/identificador fiscal do destinatário quando disponível e validado; em seguida uma regra explícita de endereço/centro de recebimento previamente cadastrada; por último, classificação manual. O campo exato disponível no payload de compra precisa ser confirmado com uma amostra real autorizada antes de fechar a implementação.
+A conta Mercado Livre será uma só, utilizada para compras da matriz e das filiais. Cada pedido deverá ser direcionado à empresa correta conforme o endereço de entrega (com atenção à cidade onde a filial está localizada) e o respectivo CNPJ.
+
+**Ordem de validação técnica proposta:**
+1. CNPJ do destinatário/comprador identificado no documento fiscal ou no campo confiável da operação.
+2. Cidade e UF do endereço de entrega comparadas com o cadastro de filiais.
+3. CEP/logradouro como validação adicional quando houver mais de uma unidade na mesma cidade.
+4. Se CNPJ e endereço apontarem para empresas diferentes, ou se os dados forem insuficientes, o pedido fica pendente de classificação manual — nunca escolher automaticamente uma filial por aproximação.
+
+A regra funcional (CNPJ + cidade/endereço) está definida. O mapeamento dos campos de origem ainda depende de inspecionar uma amostra real autorizada: não presumir que o endpoint de pedidos exponha o CNPJ em todos os casos. Se o dado estiver em nota fiscal ou outro recurso autorizado, integrar essa fonte antes de classificar automaticamente.
 
 ## Divergências identificadas entre repositório e produção
 
