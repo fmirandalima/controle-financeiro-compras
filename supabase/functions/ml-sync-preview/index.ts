@@ -144,6 +144,27 @@ Deno.serve(async (req: Request) => {
 
       const payload = await mlResp.json();
       const results: MlOrder[] = Array.isArray(payload?.results) ? payload.results : [];
+      // The buyer filter is a server-side selector, but bind every returned order
+      // to the configured buyer again before it can appear in the preview.
+      const wrongBuyer = results.find(
+        (order) => String(order?.buyer?.id ?? "") !== EXPECTED_BUYER_ID,
+      );
+      if (wrongBuyer) {
+        return json({
+          error: "A API retornou um pedido associado a outro comprador. A prévia foi interrompida.",
+          code: "BUYER_MISMATCH",
+        }, 502);
+      }
+      const malformedOrder = results.find(
+        (order) => order?.id === undefined || order?.id === null ||
+          !validIso(order?.date_created),
+      );
+      if (malformedOrder) {
+        return json({
+          error: "A API retornou um pedido sem identificador ou data de criação válida. A prévia foi interrompida.",
+          code: "MALFORMED_ORDER",
+        }, 502);
+      }
       reportedTotal = Number.isFinite(payload?.paging?.total) ? Number(payload.paging.total) : null;
       allOrders.push(...results);
       pages += 1;
