@@ -294,3 +294,42 @@ Consulta somente leitura ao schema de produção e às definições das RPCs cri
 **Decisão técnica:** não usar essas RPCs como mecanismo automático de sincronização ML até que as regras de nro_requisicao, valor_operacao_cartao, cartao, associação com transacoes e atualização de registros existentes sejam aprovadas. O executor deverá separar ingestão técnica de pedido ML de conciliação/lançamento financeiro, preservando os registros existentes. Não executar gravações nesta etapa.
 
 **Vercel:** em 2026-12-15, o diretório de integrações desta sessão ainda informa o conector Vercel como não instalado, embora o usuário tenha informado que liberou a conexão. A URL pública de teste previamente informada não pôde ser inspecionada pelo navegador disponível. Não presumir qual commit está publicado nem iniciar deploy pela Vercel sem acesso confirmado ao projeto/deployment.
+
+### 15. Auditoria complementar de produção e endurecimento da prévia — 2026-12-16
+
+**Schema, constraints e integridade:**
+- O projeto Supabase segue ACTIVE_HEALTHY e a função ml-sync-orders-104 segue ACTIVE v8 com verify_jwt=true; o arquivo de origem retornado pelo endpoint de leitura continua vazio.
+- A tabela compras_ml possui PK em id e índice único parcial ux_compras_ml_order em (empresa_id, ml_order_id) quando ml_order_id não é nulo. O índice é adequado para idempotência por empresa/pedido, mas não substitui o tratamento de conflito na rotina de gravação.
+- Constraints de negócio limitam nro_requisicao e nro_oc a inteiros não negativos até 9.999.999, valor_operacao_cartao não negativo e status_conferencia a AGUARDANDO, AGUARDANDO_NF, CONCILIADO, DIVERGENCIA, ESTORNADO, ENTREGUE ou PENDENCIA.
+- A empresa 104 permanece com oito registros em compras_ml, todos com ml_order_id; a janela histórica registrada no plano continua sendo 01/10/2026 até 01/11/2026.
+
+**Efeitos colaterais identificados:**
+- compras_ml possui gatilhos de auditoria, atualização de updated_at, recálculo da conferência e sincronização de lançamentos de NF quando valor_operacao_cartao é inserido/alterado.
+- O recálculo usa valor_operacao_cartao contra o total de notas, atualiza valor_nf_total, status_conferencia e observações, replica observações nas notas e atualiza campos fiscais em transacoes associadas.
+- Portanto, preencher valor_operacao_cartao com paid_amount durante uma ingestão técnica pode disparar mudanças contábeis e fiscais. Esse campo não pode ser tratado como simples espelho do payload ML sem aprovação explícita da regra.
+- As RPCs criar_lancamento_compra e atualizar_lancamento_compra são SECURITY DEFINER, têm múltiplas sobrecargas e podem também associar/desassociar transacoes. Não serão chamadas pelo sincronizador técnico.
+
+**Credencial da empresa 104:**
+- Consulta de metadados (sem ler ou revelar access_token/refresh_token) confirma ml_user_id=1496370419 e expires_at=2026-12-15 22:42:35.682 UTC. Na data desta auditoria, o token está expirado.
+- Não houve refresh nem OAuth. A integração não pode consultar pedidos reais até que uma nova autorização seja iniciada e concluída com a conta compradora correta; o callback publicado ainda não recebeu o endurecimento que está no branch.
+- Há states OAuth antigos expirados e states recentes usados; nenhum state foi alterado nesta consulta.
+
+**Mercado Livre API:**
+- A documentação oficial consultada confirma GET /orders/search?buyer={BUYER_ID}, filtros order.date_created.from/to, paginação limit/offset e o uso de buyer para consultar compras da conta.
+- A documentação informa que os filtros de data podem descartar minutos/segundos na seleção. Por isso, a prévia mantém o filtro local final do intervalo semiaberto [from,to), além dos filtros enviados à API.
+- A prévia recebeu proteção adicional: rejeita a resposta inteira se algum pedido retornado não pertencer ao buyer 1496370419, ou se algum registro vier sem id/data_created válidos. Assim, registros inconsistentes não são silenciosamente classificados nem apresentados como elegíveis.
+- Essa mudança está somente na branch e não foi implantada ou executada contra a API real.
+
+**Vercel e estado do frontend:**
+- Em 2026-12-16, a busca de integrações retornou Vercel com installed=false e não existem ferramentas Vercel disponíveis nesta sessão. A liberação informada pelo usuário não se refletiu no estado de conexão acessível ao agente; não foi possível listar projeto, domínio, deployment ou commit.
+- A URL pública anteriormente informada também não pôde ser aberta pela ferramenta de navegação. Não associar a URL a um deployment ou commit por inferência.
+- A branch de trabalho continua sem um chamador de produção comprovado. O frontend publicado ainda precisa ser identificado para corrigir o tratamento de erro e apontar para o contrato certo do executor.
+
+**Bloqueios para concluir a sincronização gravável:**
+1. Token expirado; falta nova autorização OAuth com confirmação da conta 1496370419. Não iniciar sem autorização explícita.
+2. Não há regra aprovada para nro_requisicao nem para valor_operacao_cartao. Não usar zero nem assumir paid_amount, pois esse campo dispara rotinas de conciliação e NF.
+3. A fonte original da função ativa ml-sync-orders-104 continua indisponível; não substituir a função ativa por código presumido.
+4. Vercel ainda não está acessível nesta sessão e o frontend efetivamente publicado não foi identificado.
+5. O código em branch ainda não passou por deno check/build/testes nem por teste integrado.
+
+**Decisão desta rodada:** a prévia foi endurecida no GitHub, mas não houve deploy, alteração de schema, alteração de dados de compras, refresh, OAuth, importação ou mudança na main. A função de produção permanece intacta. A implantação do executor só deve ocorrer depois de resolver os bloqueios acima e validar o comportamento completo.
