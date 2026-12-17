@@ -1,5 +1,5 @@
 import { supabase } from './supabase'
-import { Perfil } from '../types'
+import type { Perfil } from '../types'
 
 export async function loadProfile(userId: string): Promise<Perfil | null> {
   const { data, error } = await supabase
