@@ -83,8 +83,16 @@ export function MercadoLivrePreview104() {
       if (context instanceof Response) {
         try {
           const payload = await context.clone().json()
-          const parts = [payload?.error, payload?.code, payload?.upstream_status ? `HTTP upstream: ${payload.upstream_status}` : null]
-            .filter(Boolean)
+          const parts = [
+            payload?.error,
+            payload?.code,
+            payload?.upstream_status ? `HTTP upstream: ${payload.upstream_status}` : null,
+            payload?.upstream_message,
+            Array.isArray(payload?.upstream_cause)
+              ? payload.upstream_cause.map((item: { code?: string; message?: string }) => [item.code, item.message].filter(Boolean).join(': ')).join(' | ')
+              : null,
+            payload?.actual_user_id ? `ID identificado: ${payload.actual_user_id}` : null,
+          ].filter(Boolean)
           if (parts.length) detail = parts.join(' · ')
         } catch {
           detail = `${detail} (HTTP ${context.status})`
