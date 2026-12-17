@@ -1,5 +1,5 @@
 import Papa from 'papaparse'
-import { ImportRow } from '../types'
+import type { ImportRow } from '../types'
 import { parseDateBR, parseMoney } from './format'
 
 const aliases: Record<string, string[]> = {
