@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase'
 import type { Empresa, Perfil } from '../types'
 import { brl } from '../lib/format'
 import { ContaSimplesStatusBadge } from './ContaSimplesStatusBadge'
+import { MercadoLivrePreview104 } from './MercadoLivrePreview104'
 import { useScreenPermissions } from '../lib/permissions'
 
 /**
@@ -435,6 +436,7 @@ export function PurchasesPage({ profile, empresas }: Props) {
     </div>
 
     <ContaSimplesStatusBadge />
+    {isAdmin && mode === 'consulta' && <MercadoLivrePreview104 />}
 
     {message && <div className={isError ? 'error-box' : 'notice'}>{message}</div>}
 
