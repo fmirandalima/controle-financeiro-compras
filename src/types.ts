@@ -38,7 +38,7 @@ export type Transacao = {
 }
 
 export type ImportRow = {
-  empresa_id: string
+  empresa_id?: string
   data: string
   movimentacao: string
   descricao?: string | null
