@@ -76,7 +76,21 @@ export function MercadoLivrePreview104() {
       }
       setResult(data)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Falha ao consultar a prévia do Mercado Livre.')
+      let detail = e instanceof Error ? e.message : 'Falha ao consultar a prévia do Mercado Livre.'
+      const context = e && typeof e === 'object' && 'context' in e
+        ? (e as { context?: unknown }).context
+        : null
+      if (context instanceof Response) {
+        try {
+          const payload = await context.clone().json()
+          const parts = [payload?.error, payload?.code, payload?.upstream_status ? `HTTP upstream: ${payload.upstream_status}` : null]
+            .filter(Boolean)
+          if (parts.length) detail = parts.join(' · ')
+        } catch {
+          detail = `${detail} (HTTP ${context.status})`
+        }
+      }
+      setError(detail)
     } finally {
       setBusy(false)
     }
