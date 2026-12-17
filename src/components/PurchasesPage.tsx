@@ -2,240 +2,589 @@ import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import type { Empresa, Perfil } from '../types'
 import { brl } from '../lib/format'
-import { NotaFiscalLancamento } from './NotaFiscalLancamento'
+import { ContaSimplesStatusBadge } from './ContaSimplesStatusBadge'
+import { useScreenPermissions } from '../lib/permissions'
 
- type Compra = {
+/**
+ * Espelha EXATAMENTE public.vw_acompanhamento_compras (verificada no banco).
+ * Atenção: a view expõe quantidade_notas / quantidade_itens
+ * (e NÃO notas_count / itens_count, como a versão anterior assumia).
+ */
+type CompraView = {
   id: string
-  empresa_id: string
-  empresa_apelido: string | null
+  empresa_id: string            // uuid — nunca number
   nro_requisicao: number
   nro_oc: number | null
   data_compra: string
-  ml_order_id: string | null
-  valor_operacao_cartao: number
-  ultimos_digitos_cartao: string | null
-  valor_nf_total: number
   data_cartao: string | null
   data_estorno: string | null
+  ml_order_id: string | null
+  ml_pack_id: string | null
+  valor_operacao_cartao: number
+  valor_nf_total: number
+  valor_frete: number
+  valor_desconto: number
+  valor_outras_despesas: number
+  valor_ipi: number
+  diferenca_cartao_nf: number | null
+  tem_divergencia: boolean | null
   mercado_entregue: boolean | null
   palavra_chave: string | null
+  ultimos_digitos_cartao: string | null
+  conta_simples_transaction_id: string | null
+  conta_simples_attachment_count: number
+  conta_simples_comprovante: boolean
   status_conferencia: string
+  observacao_divergencia: string | null
+  quantidade_notas: number
+  quantidade_itens: number
+  created_at: string
+  updated_at: string
   status_erp: boolean
   observacao: string | null
-  notas_count: number
-  itens_count: number
-  numeros_nf: string | null
+  empresa_apelido: string | null
 }
 
 type Props = { profile: Perfil; empresas: Empresa[] }
 
 const PAGE_OPTIONS = [20, 50]
 
+/** Valores reais da constraint compras_ml_status_check. Não inventar. */
+const STATUS_VALIDOS = [
+  'AGUARDANDO',
+  'AGUARDANDO_NF',
+  'CONCILIADO',
+  'DIVERGENCIA',
+  'ESTORNADO',
+  'ENTREGUE',
+  'PENDENCIA',
+] as const
+
+const OBS_MAX = 10 // limite imposto pelas RPCs no banco
+
 function toDateInput(value?: string | null) {
   return value ? value.slice(0, 10) : ''
 }
 
+function formatarData(value?: string | null) {
+  const d = toDateInput(value)
+  return d ? d.split('-').reverse().join('/') : '—'
+}
+
 function parseNumber(value: string) {
-  const normalized = value.replace(/\./g, '').replace(',', '.')
+  const normalized = value
+    .replace(/R\$\s?/gi, '')
+    .replace(/\s/g, '')
+    .replace(/\./g, '')
+    .replace(',', '.')
   const n = Number(normalized)
   return Number.isFinite(n) ? n : NaN
 }
 
+function normalizeImportKey(value: string) {
+  return value
+    .replace(/^\uFEFF/, '')
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .trim()
+}
+
+function normalizeImportDate(value: string) {
+  const v = value.trim()
+  if (!v) return null
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v
+  const br = v.match(/^(\d{2})[\/.-](\d{2})[\/.-](\d{4})$/)
+  if (br) return `${br[3]}-${br[2]}-${br[1]}`
+  return null
+}
+
+const FORM_VAZIO = {
+  nro_requisicao: '',
+  data_compra: '',
+  ml_order_id: '',
+  valor: '',
+  nro_oc: '',
+  ultimos_digitos: '',
+  observacao: '',
+  status_erp: false,
+}
+
 export function PurchasesPage({ profile, empresas }: Props) {
   const [mode, setMode] = useState<'consulta' | 'lancamento'>('consulta')
-  const [rows, setRows] = useState<Compra[]>([])
-  const [empresa, setEmpresa] = useState(String(empresas[0]?.id ?? ''))
+  const [rows, setRows] = useState<CompraView[]>([])
+  const [empresa, setEmpresa] = useState('')            // '' = todas
+  const [empresaLancamento, setEmpresaLancamento] = useState('')
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const [pageSize, setPageSize] = useState(20)
   const [page, setPage] = useState(1)
   const [busy, setBusy] = useState(false)
+  const [refreshingMlToken, setRefreshingMlToken] = useState(false)
   const [message, setMessage] = useState('')
-  const [selected, setSelected] = useState<Compra | null>(null)
-  const [form, setForm] = useState({ nro_requisicao: '', data_compra: '', ml_order_id: '', valor: '', nro_oc: '', ultimos_digitos_cartao: '', observacao: '' })
-  const [lancamentoEmpresa, setLancamentoEmpresa] = useState('')
+  const [isError, setIsError] = useState(false)
+  const [selected, setSelected] = useState<CompraView | null>(null)
+  const [form, setForm] = useState({ ...FORM_VAZIO })
   const [importFile, setImportFile] = useState<File | null>(null)
   const [importRows, setImportRows] = useState<Array<Record<string, string>>>([])
-  const [importEmpresa, setImportEmpresa] = useState('')
-  const canEdit = profile.role === 'FATURAMENTO' || profile.role === 'COMPRAS'
-  const canEditErp = profile.role === 'FATURAMENTO'
+
+  const { permissions, loading: permissionsLoading } = useScreenPermissions(profile, 'COMPRAS')
+  const canView = permissions.visualizar
+  const canCreate = permissions.criar
+  const canEdit = permissions.editar
+  const canImport = permissions.importar
+  const isAdmin = profile.is_admin
+
+  async function renewMlToken104() {
+    if (!isAdmin || refreshingMlToken) return
+    const confirmed = window.confirm('Autoriza executar agora a renovação controlada do token Mercado Livre da empresa 104? Nenhum pedido será importado.')
+    if (!confirmed) return
+    setRefreshingMlToken(true)
+    notificar('Executando renovação segura do token da empresa 104...')
+    const { data, error } = await supabase.functions.invoke('ml-refresh-token-104', { body: {} })
+    if (error) {
+      console.error('[ML 104] Falha na renovação:', error)
+      notificar('Não foi possível concluir a renovação. Verifique a sessão e os logs da função; nenhum pedido foi importado.', true)
+    } else if (data?.ok && data?.renewed) {
+      notificar(`Token da empresa 104 renovado e salvo. Nova expiração: ${new Date(data.expires_at).toLocaleString('pt-BR')}.`)
+    } else if (data?.code === 'TOKEN_ALREADY_VALID') {
+      notificar(`O token da empresa 104 já está válido até ${new Date(data.expires_at).toLocaleString('pt-BR')}.`)
+    } else {
+      notificar(data?.error || 'A renovação não foi concluída. Nenhum pedido foi importado.', true)
+    }
+    setRefreshingMlToken(false)
+  }
+
+  function notificar(texto: string, erro = false) {
+    setMessage(texto)
+    setIsError(erro)
+  }
 
   async function load() {
     setBusy(true)
-    setMessage('')
-    let q = supabase.from('vw_acompanhamento_compras').select('*').order('data_compra', { ascending: false })
-    if (empresa) q = q.eq('empresa_id', empresa)
+    notificar('')
+    let q = supabase
+      .from('vw_acompanhamento_compras')
+      .select('*')
+      .order('data_compra', { ascending: false })
+
+    if (empresa) q = q.eq('empresa_id', empresa)          // uuid, sem Number()
     if (status) q = q.eq('status_conferencia', status)
     if (search.trim()) {
       const s = search.trim()
-      const safe = s.replace(/[^0-9A-Za-z-]/g, '')
-      if (safe) {
-        const filters = [
-          `ml_order_id.ilike.*${safe}*`,
-          `numeros_nf.ilike.*${safe}*`,
-        ]
-        if (/^\d{1,7}$/.test(safe)) {
-          filters.unshift(`nro_requisicao.eq.${Number(safe)}`)
-          filters.unshift(`nro_oc.eq.${Number(safe)}`)
-        }
-        q = q.or(filters.join(','))
-      }
+      q = /^\d{1,7}$/.test(s) ? q.eq('nro_requisicao', Number(s)) : q.ilike('ml_order_id', `%${s}%`)
     }
+
     const { data, error } = await q
-    if (error) setMessage(`Erro ao consultar Compras: ${error.message}`)
-    else setRows((data ?? []) as Compra[])
+    if (error) {
+      console.error('[Compras] erro na consulta:', error)
+      notificar(`Erro ao consultar Compras: ${error.message}`, true)
+    } else {
+      setRows((data ?? []) as CompraView[])
+      if (!data?.length) notificar('Nenhum lançamento encontrado para os filtros aplicados.')
+    }
     setPage(1)
     setBusy(false)
   }
 
-  useEffect(() => { if (!empresa && empresas[0]) setEmpresa(String(empresas[0].id)) }, [empresas])
-  useEffect(() => { if (mode === 'consulta') load() }, [empresa, status])
+  useEffect(() => {
+    if (!empresaLancamento && empresas[0]) setEmpresaLancamento(empresas[0].id)
+  }, [empresas, empresaLancamento])
+
+  useEffect(() => { if (mode === 'consulta' && canView) load() }, [empresa, status, mode, canView])
 
   const pages = Math.max(1, Math.ceil(rows.length / pageSize))
-  const visible = useMemo(() => rows.slice((page - 1) * pageSize, page * pageSize), [rows, page, pageSize])
+  const visible = useMemo(
+    () => rows.slice((page - 1) * pageSize, page * pageSize),
+    [rows, page, pageSize]
+  )
 
   function newLaunch() {
     setSelected(null)
-    setForm({ nro_requisicao: '', data_compra: '', ml_order_id: '', valor: '', nro_oc: '', ultimos_digitos_cartao: '', observacao: '' })
-    setLancamentoEmpresa('')
-    setMessage('')
+    setForm({ ...FORM_VAZIO })
+    notificar('')
     setMode('lancamento')
   }
 
-  function edit(row: Compra) {
+  function edit(row: CompraView) {
     setSelected(row)
-    setLancamentoEmpresa(String(row.empresa_id))
+    setEmpresaLancamento(row.empresa_id)
     setForm({
       nro_requisicao: String(row.nro_requisicao ?? ''),
       data_compra: toDateInput(row.data_compra),
       ml_order_id: row.ml_order_id ?? '',
       valor: String(row.valor_operacao_cartao ?? '').replace('.', ','),
       nro_oc: row.nro_oc == null ? '' : String(row.nro_oc),
-      ultimos_digitos_cartao: row.ultimos_digitos_cartao ?? '',
+      ultimos_digitos: row.ultimos_digitos_cartao ?? '',
       observacao: row.observacao ?? '',
+      status_erp: !!row.status_erp,
     })
+    notificar('')
     setMode('lancamento')
   }
 
+  /** Validações espelhando as regras das RPCs, para errar no cliente antes do banco. */
+  function validar(): string | null {
+    const req = Number(form.nro_requisicao)
+    if (!Number.isInteger(req) || req < 0 || req > 9999999)
+      return 'Nº Requisição é obrigatório: inteiro de até 7 dígitos.'
+    if (!form.data_compra) return 'Informe a data da compra.'
+    if (!form.ml_order_id.trim())
+      return 'O Nº do pedido Mercado Livre é obrigatório (o banco exige este campo).'
+    const valor = parseNumber(form.valor)
+    if (!Number.isFinite(valor) || valor < 0) return 'Informe um valor válido para o cartão.'
+    if (form.nro_oc.trim()) {
+      const oc = Number(form.nro_oc)
+      if (!Number.isInteger(oc) || oc < 0 || oc > 9999999)
+        return 'Nº OC deve ser um inteiro de até 7 dígitos.'
+    }
+    if (form.ultimos_digitos.trim() && !/^\d{4}$/.test(form.ultimos_digitos.trim()))
+      return 'Os últimos dígitos do cartão devem conter exatamente 4 números.'
+    if (form.observacao.length > OBS_MAX)
+      return `Observação deve ter no máximo ${OBS_MAX} caracteres.`
+    if (!empresaLancamento) return 'Selecione a empresa do lançamento.'
+    return null
+  }
+
   async function save() {
-    if (!canEdit) return
-    setBusy(true); setMessage('')
+    const allowed = selected ? canEdit : canCreate
+    if (!allowed) {
+      notificar(selected ? 'Você não possui permissão para editar lançamentos de Compras.' : 'Você não possui permissão para criar lançamentos de Compras.', true)
+      return
+    }
+    const erro = validar()
+    if (erro) { notificar(erro, true); return }
+
+    setBusy(true)
+    notificar('')
+
     const req = Number(form.nro_requisicao)
     const valor = parseNumber(form.valor)
     const oc = form.nro_oc.trim() ? Number(form.nro_oc) : null
-    const cartao = form.ultimos_digitos_cartao.trim()
-    const observacao = form.observacao.trim()
-    if (!lancamentoEmpresa) { setMessage('Selecione a empresa do lançamento.'); setBusy(false); return }
-    if (!Number.isInteger(req) || req < 0 || req > 9999999) { setMessage('Nº Requisição deve ser um número inteiro de até 7 dígitos.'); setBusy(false); return }
-    if (!form.data_compra) { setMessage('Informe a data da compra.'); setBusy(false); return }
-    if (!Number.isFinite(valor) || valor < 0) { setMessage('Informe um valor válido para o cartão.'); setBusy(false); return }
-    if (oc !== null && (!Number.isInteger(oc) || oc < 0 || oc > 9999999)) { setMessage('Nº OC deve ser um número inteiro de até 7 dígitos.'); setBusy(false); return }
-    if (cartao && !/^\d{1,4}$/.test(cartao)) { setMessage('Nº do cartão deve conter até 4 dígitos.'); setBusy(false); return }
-    if (observacao.length > 10) { setMessage('Observação deve ter no máximo 10 caracteres.'); setBusy(false); return }
-    const rpcName = selected ? 'atualizar_lancamento_compra' : 'criar_lancamento_compra'
-    const rpcArgs = selected
-      ? {
-          p_id: selected.id, p_nro_requisicao: req, p_data_compra: form.data_compra,
-          p_ml_order_id: form.ml_order_id.trim() || null, p_valor_operacao_cartao: valor, p_nro_oc: oc,
-          p_ultimos_digitos_cartao: cartao || null, p_observacao: observacao || null,
-        }
-      : {
-          p_empresa_id: lancamentoEmpresa, p_nro_requisicao: req, p_data_compra: form.data_compra,
-          p_ml_order_id: form.ml_order_id.trim() || null, p_valor_operacao_cartao: valor, p_nro_oc: oc,
-          p_ultimos_digitos_cartao: cartao || null, p_observacao: observacao || null, p_status_erp: false,
-        }
-    const { data, error } = await supabase.rpc(rpcName, rpcArgs)
-    if (error) setMessage(`Não foi possível salvar: ${error.message}`)
-    else {
-      setMessage(selected ? 'Lançamento atualizado com sucesso.' : (oc === null ? 'Lançamento salvo. Atenção: Nº OC não informado; ele pode ser preenchido depois.' : 'Lançamento salvo com sucesso.'))
-      await load()
-      setMode('consulta')
+    const digitos = form.ultimos_digitos.trim() || null
+    const obs = form.observacao.trim() || null
+
+    // Edição usa atualizar_lancamento_compra (8 params, sem empresa e sem status_erp).
+    // Criação usa criar_lancamento_compra (9 params). Nenhuma tem DEFAULT no banco:
+    // todos os parâmetros precisam ser enviados, senão o PostgREST não acha a função.
+    const { error } = selected
+      ? await supabase.rpc('atualizar_lancamento_compra', {
+          p_id: selected.id,
+          p_nro_requisicao: req,
+          p_data_compra: form.data_compra,
+          p_ml_order_id: form.ml_order_id.trim(),
+          p_valor_operacao_cartao: valor,
+          p_nro_oc: oc,
+          p_ultimos_digitos_cartao: digitos,
+          p_observacao: obs,
+        })
+      : await supabase.rpc('criar_lancamento_compra', {
+          p_empresa_id: empresaLancamento,   // uuid
+          p_nro_requisicao: req,
+          p_data_compra: form.data_compra,
+          p_ml_order_id: form.ml_order_id.trim(),
+          p_valor_operacao_cartao: valor,
+          p_nro_oc: oc,
+          p_ultimos_digitos_cartao: digitos,
+          p_observacao: obs,
+          p_status_erp: form.status_erp,
+        })
+
+    if (error) {
+      console.error('[Compras] erro ao salvar:', error)
+      notificar(`Não foi possível salvar: ${error.message}`, true)
+      setBusy(false)
+      return
     }
+
+    // status_erp na edição tem RPC própria
+    if (selected && form.status_erp !== selected.status_erp) {
+      const { error: e2 } = await supabase.rpc('atualizar_status_erp_compra', {
+        p_id: selected.id,
+        p_status_erp: form.status_erp,
+      })
+      if (e2) console.error('[Compras] erro ao atualizar status ERP:', e2)
+    }
+
+    notificar(
+      oc === null
+        ? 'Lançamento salvo. Atenção: Nº OC não informado — pode ser preenchido depois.'
+        : 'Lançamento salvo com sucesso.'
+    )
+    await load()
+    setSelected(null)
+    setMode('consulta')
     setBusy(false)
-    return data
   }
 
   async function importManual() {
-    if (!importEmpresa) { setMessage('Selecione a empresa correspondente aos arquivos antes de confirmar a importação.'); return }
-    if (!importRows.length) { setMessage('Selecione um arquivo CSV/TXT/Excel e faça a prévia antes de importar.'); return }
-    setBusy(true); setMessage('')
-    let processed = 0, errors = 0
-    for (const r of importRows) {
-      const get = (...names: string[]) => { const n = names.map(x => x.toLowerCase().trim()); const key = Object.keys(r).find(k => n.includes(k.toLowerCase().trim())); return key ? String(r[key] ?? '') : '' }
-      const req = Number(get('nro requisicao','nº requisicao','requisicao','nro_requisicao','numero_requisicao','número requisição'))
-      const data = get('data da compra','data','data_compra')
-      const order = get('nro pedido','nº pedido','pedido','ml_order_id','numero do pedido','número do pedido')
-      const valor = parseNumber(get('valor pago no cartao','valor pago no cartão','valor','valor_operacao_cartao','valor do pedido'))
-      const cartao = get('final_cartao','final cartão','ultimos_digitos_cartao','últimos dígitos do cartão').replace(/\D/g,'').slice(0,4)
-      const ocRaw = get('nro oc','nº oc','oc','nro_ordem_compra'); const oc = ocRaw ? Number(ocRaw) : null
-      if (!Number.isInteger(req) || req < 0 || req > 9999999 || !data || !order || !Number.isFinite(valor) || valor < 0) { errors++; continue }
-      const { error } = await supabase.rpc('criar_lancamento_compra', { p_empresa_id: importEmpresa, p_nro_requisicao: req, p_data_compra: data, p_ml_order_id: order, p_valor_operacao_cartao: valor, p_nro_oc: Number.isInteger(oc) ? oc : null, p_ultimos_digitos_cartao: cartao || null, p_observacao: null, p_status_erp: false })
-      if (error) errors++; else processed++
+    if (!importRows.length) {
+      notificar('Selecione um arquivo CSV/TXT/Excel e faça a prévia antes de importar.', true)
+      return
     }
-    const empresaNome = empresas.find(e => String(e.id) === importEmpresa)?.nome ?? 'empresa selecionada'
-    setMessage(`Importação concluída para ${empresaNome}. Registros processados: ${processed}.${errors ? ` ${errors} linha(s) com erro.` : ''}`)
-    setImportRows([]); setImportFile(null); setImportEmpresa(''); await load(); setBusy(false)
+    if (!empresaLancamento) { notificar('Selecione a empresa do lote de importação.', true); return }
+
+    setBusy(true)
+    notificar('')
+    let ok = 0
+    const falhas: string[] = []
+
+    for (const [i, r] of importRows.entries()) {
+      const get = (...names: string[]) => {
+        const wanted = names.map(normalizeImportKey)
+        const key = Object.keys(r).find(k => wanted.includes(normalizeImportKey(k)))
+        return key ? String(r[key] ?? '').trim() : ''
+      }
+
+      const req = Number(get('nro requisicao', 'nº requisicao', 'requisicao', 'nro_requisicao'))
+      const dataRaw = get('data da compra', 'data', 'data_compra')
+      const data = normalizeImportDate(dataRaw)
+      const order = get('nro pedido', 'nº pedido', 'pedido', 'ml_order_id', 'numero do pedido')
+      const valor = parseNumber(
+        get(
+          'valor pago no cartao',
+          'valor',
+          'valor_operacao_cartao',
+          'valor do pedido',
+          'valor_total',
+          'valor total'
+        )
+      )
+      const ocRaw = get('nro oc', 'nº oc', 'oc', 'nro_ordem_compra')
+      const digitos = get('ultimos digitos', 'últimos dígitos', 'final cartao', 'cartao')
+      const statusRaw = get('status_erp', 'status erp').toLowerCase()
+      const statusErp = ['sim', 's', 'true', '1', 'yes'].includes(statusRaw)
+
+      if (!Number.isInteger(req) || req < 0 || req > 9999999) { falhas.push(`Linha ${i + 1}: requisição inválida`); continue }
+      if (!data) { falhas.push(`Linha ${i + 1}: data inválida ou ausente (use DD/MM/AAAA ou AAAA-MM-DD)`); continue }
+      if (!order) { falhas.push(`Linha ${i + 1}: pedido ML ausente (obrigatório)`); continue }
+      if (!Number.isFinite(valor) || valor < 0) { falhas.push(`Linha ${i + 1}: valor inválido`); continue }
+      if (ocRaw && (!/^\d+$/.test(ocRaw) || Number(ocRaw) > 9999999)) { falhas.push(`Linha ${i + 1}: Nº OC inválido`); continue }
+
+      const { error } = await supabase.rpc('importar_lancamento_compra', {
+        p_empresa_id: empresaLancamento,
+        p_nro_requisicao: req,
+        p_data_compra: data,
+        p_ml_order_id: order,
+        p_valor_operacao_cartao: valor,
+        p_nro_oc: ocRaw ? Number(ocRaw) : null,
+        p_ultimos_digitos_cartao: /^\d{4}$/.test(digitos) ? digitos : null,
+        p_observacao: null,
+        p_status_erp: statusErp,
+      })
+
+      if (error) falhas.push(`Linha ${i + 1}: ${error.message}`)
+      else ok++
+    }
+
+    setImportRows([])
+    setImportFile(null)
+    await load()
+    notificar(
+      `Importação concluída: ${ok} registro(s) processado(s).` +
+        (falhas.length ? ` ${falhas.length} com erro — ${falhas.slice(0, 3).join(' · ')}` : ''),
+      falhas.length > 0
+    )
+    setBusy(false)
   }
 
   async function prepareFile(file: File) {
-    setImportFile(file); setMessage('')
+    setImportFile(file)
+    notificar('')
     const ext = file.name.toLowerCase().split('.').pop()
     try {
-      let rows: Array<Record<string, string>> = []
+      let linhas: Array<Record<string, string>> = []
       if (ext === 'xlsx' || ext === 'xls') {
-        const XLSX = await import('xlsx'); const buffer = await file.arrayBuffer(); const wb = XLSX.read(buffer, { type: 'array' }); const ws = wb.Sheets[wb.SheetNames[0]]; rows = XLSX.utils.sheet_to_json<Record<string, string>>(ws, { defval: '' })
+        const XLSX = await import('xlsx')
+        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' })
+        linhas = XLSX.utils.sheet_to_json<Record<string, string>>(wb.Sheets[wb.SheetNames[0]], { defval: '' })
       } else {
-        const Papa = await import('papaparse'); const raw = await file.text(); const parsed = Papa.default.parse<Record<string, string>>(raw, { header: true, skipEmptyLines: true, delimiter: '' }); rows = parsed.data
+        const Papa = await import('papaparse')
+        const parsed = Papa.default.parse<Record<string, string>>(await file.text(), {
+          header: true, skipEmptyLines: true,
+        })
+        linhas = parsed.data
       }
-      setImportRows(rows); setMessage(`Prévia pronta: ${file.name}. ${Math.min(8, rows.length)} linha(s) serão exibidas abaixo.`)
-    } catch (e) { setMessage(e instanceof Error ? e.message : 'Falha ao ler o arquivo.') }
+      setImportRows(linhas)
+      // corrigido: usa o total recém-lido, não o estado antigo
+      notificar(`Prévia pronta: ${file.name} · ${linhas.length} linha(s) lida(s).`)
+    } catch (e) {
+      console.error('[Compras] falha ao ler arquivo:', e)
+      notificar(e instanceof Error ? e.message : 'Falha ao ler o arquivo.', true)
+    }
   }
 
-  const statuses = ['AGUARDANDO','AGUARDANDO_NF','CONCILIADO','DIVERGENCIA','ESTORNADO','ENTREGUE','PENDENCIA']
+  if (permissionsLoading) {
+    return <section className="panel purchases-panel"><div className="notice">Verificando permissões de Compras...</div></section>
+  }
+
+  if (!canView) {
+    return <section className="panel purchases-panel"><div className="error-box">Você não possui permissão para visualizar a tela Compras.</div></section>
+  }
 
   return <section className="panel purchases-panel">
     <div className="panel-head">
-      <div><h2>Compras — Mercado Livre</h2><p className="muted">Consulta e lançamento de compras. Integração automática está em stand by.</p></div>
-      <div className="actions"><button className={mode === 'consulta' ? 'primary' : ''} onClick={() => setMode('consulta')}>Consulta</button>{canEdit && <button className={mode === 'lancamento' ? 'primary' : ''} onClick={newLaunch}>Novo lançamento</button>}</div>
+      <div>
+        <h2>Compras — Mercado Livre</h2>
+        <p className="muted">Consulta e lançamento de compras. Integração automática em stand by.</p>
+      </div>
+      <div className="actions">
+        <button className={mode === 'consulta' ? 'primary' : ''} onClick={() => { setSelected(null); setMode('consulta') }}>Consulta</button>
+        {canCreate && <button className={mode === 'lancamento' ? 'primary' : ''} onClick={newLaunch}>Novo lançamento</button>}
+      </div>
     </div>
+
+    <ContaSimplesStatusBadge />
+
+    {message && <div className={isError ? 'error-box' : 'notice'}>{message}</div>}
 
     {mode === 'consulta' ? <>
       <div className="filters purchase-filters">
-        <select value={empresa} onChange={e => setEmpresa(e.target.value)}><option value="">Todas as empresas</option>{empresas.map(e => <option key={e.id} value={String(e.id)}>{e.nome}</option>)}</select>
-        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Requisição, OC, NF ou pedido ML" onKeyDown={e => { if (e.key === 'Enter') load() }} />
-        <select value={status} onChange={e => setStatus(e.target.value)}><option value="">Todos os status</option>{statuses.map(s => <option key={s}>{s}</option>)}</select>
-        <select value={pageSize} onChange={e => { setPageSize(Number(e.target.value)); setPage(1) }}>{PAGE_OPTIONS.map(n => <option key={n} value={n}>{n} registros</option>)}</select>
+        <select value={empresa} onChange={e => setEmpresa(e.target.value)}>
+          <option value="">Todas as empresas</option>
+          {empresas.map(e => <option key={e.id} value={e.id}>{e.nome}</option>)}
+        </select>
+        <input value={search} onChange={e => setSearch(e.target.value)}
+          placeholder="Nº Requisição ou pedido ML"
+          onKeyDown={e => { if (e.key === 'Enter') load() }} />
+        <select value={status} onChange={e => setStatus(e.target.value)}>
+          <option value="">Todos os status</option>
+          {STATUS_VALIDOS.map(s => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <select value={pageSize} onChange={e => { setPageSize(Number(e.target.value)); setPage(1) }}>
+          {PAGE_OPTIONS.map(n => <option key={n} value={n}>{n} registros</option>)}
+        </select>
         <button onClick={load} disabled={busy}>{busy ? 'Consultando...' : 'Atualizar'}</button>
       </div>
-      {message && <div className="notice">{message}</div>}
-      <div className="table-wrap"><table className="data-table purchase-table"><thead><tr><th>Empresa</th><th>Requisição</th><th>OC</th><th>Data compra</th><th>Pedido Mercado Livre</th><th>Cartão</th><th>NF total</th><th>Valor cartão</th><th>Entrega</th><th>NF Lançada?</th><th>Observação</th><th>Status</th><th></th></tr></thead>
-      <tbody>{visible.length ? visible.map(r => <tr key={r.id}><td><b>{r.empresa_apelido ?? '—'}</b></td><td><b>{r.nro_requisicao}</b></td><td>{r.nro_oc ?? <span className="warn">Não informado</span>}</td><td>{toDateInput(r.data_compra).split('-').reverse().join('/')}</td><td>{r.ml_order_id ?? '—'}</td><td>•••• {r.ultimos_digitos_cartao ?? '—'}</td><td>{brl(r.valor_nf_total)}</td><td>{brl(r.valor_operacao_cartao)}</td><td>{r.mercado_entregue === true ? 'Sim' : r.mercado_entregue === false ? 'Não' : '—'}</td><td>{canEditErp ? <input type="checkbox" checked={!!r.status_erp} onChange={async e => { const checked = e.target.checked; const { error } = await supabase.rpc('atualizar_status_erp_compra', { p_id: r.id, p_status_erp: checked }); if (error) setMessage(`Não foi possível alterar NF Lançada?: ${error.message}`); else setRows(prev => prev.map(x => x.id === r.id ? { ...x, status_erp: checked } : x)) }} /> : <input type="checkbox" checked={!!r.status_erp} readOnly />} </td><td>{r.observacao ?? '—'}</td><td><span className="tag">{r.status_conferencia}</span></td><td>{canEdit && <button className="mini" onClick={() => edit(r)}>Editar</button>}</td></tr>) : <tr><td colSpan={14}>Nenhum lançamento encontrado.</td></tr>}</tbody></table></div>
-      <div className="pagination"><button disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Anterior</button><span>Página {page} de {pages} · {rows.length} registro(s)</span><button disabled={page >= pages} onClick={() => setPage(p => p + 1)}>Próxima</button></div>
 
-      {canEdit && <NotaFiscalLancamento rows={rows} canEdit={canEdit} />}
+      <div className="table-wrap">
+        <table className="data-table purchase-table">
+          <thead><tr>
+            <th>Empresa</th><th>Requisição</th><th>OC</th><th>Data compra</th>
+            <th>Pedido ML</th><th>Cartão</th><th>Valor cartão</th><th>NF total</th>
+            <th>NFs</th><th>Entrega</th><th>ERP</th><th>Status</th><th>Obs</th><th></th>
+          </tr></thead>
+          <tbody>{visible.length ? visible.map(r => <tr key={r.id}>
+            <td>{r.empresa_apelido ?? '—'}</td>
+            <td><b>{r.nro_requisicao}</b></td>
+            <td>{r.nro_oc ?? <span className="warn">Não informado</span>}</td>
+            <td>{formatarData(r.data_compra)}</td>
+            <td>{r.ml_order_id ?? '—'}</td>
+            <td>{r.ultimos_digitos_cartao ? `•••• ${r.ultimos_digitos_cartao}` : '—'}</td>
+            <td>{brl(r.valor_operacao_cartao)}</td>
+            <td>{brl(r.valor_nf_total)}</td>
+            <td>{r.quantidade_notas}</td>
+            <td>{r.mercado_entregue === true ? 'Sim' : r.mercado_entregue === false ? 'Não' : '—'}</td>
+            <td>{r.status_erp ? 'Sim' : 'Não'}</td>
+            <td><span className="tag">{r.status_conferencia}</span></td>
+            <td>{r.observacao ?? '—'}</td>
+            <td>{canEdit && <button className="mini" onClick={() => edit(r)}>Editar</button>}</td>
+          </tr>) : <tr><td colSpan={14}>Nenhum lançamento encontrado.</td></tr>}</tbody>
+        </table>
+      </div>
 
-      {canEdit && <div className="import-box"><h3>Importação de dados do Mercado Livre</h3><p className="muted">Use arquivos <b>CSV, TXT ou Excel</b> para carga manual. Os dados são pré-visualizados antes do processamento.</p>
-        <div className="form-grid"><label>Qual empresa corresponde aos arquivos que você está importando? *<select value={importEmpresa} onChange={e => setImportEmpresa(e.target.value)}><option value="">Selecione a empresa</option>{empresas.map(e => <option key={e.id} value={String(e.id)}>{e.nome}</option>)}</select></label></div>
-        {importEmpresa && <div className="notice">Empresa da importação: <b>{empresas.find(e => String(e.id) === importEmpresa)?.nome}</b></div>}
-        <div className="actions"><label className="file-button">Importar dados CSV, TXT ou Excel do Mercado Livre<input type="file" accept=".csv,.txt,.xlsx,.xls" onChange={e => { const f = e.target.files?.[0]; if (f) prepareFile(f) }} /></label><button disabled className="standby-button" title="Integração automática temporariamente desativada">Integrador com Mercado Livre: importar automaticamente — Em stand by</button></div>
-        {importFile && <div className="notice">Arquivo: <b>{importFile.name}</b> · {importRows.length} linha(s) lida(s).</div>}
-        {!!importRows.length && <><div className="table-wrap"><table><thead><tr>{Object.keys(importRows[0]).slice(0,8).map(k => <th key={k}>{k}</th>)}</tr></thead><tbody>{importRows.slice(0,8).map((r,i)=><tr key={i}>{Object.keys(importRows[0]).slice(0,8).map(k=><td key={k}>{r[k]}</td>)}</tr>)}</tbody></table></div><div className="actions"><button className="primary" onClick={importManual} disabled={busy || !importEmpresa}>{busy ? 'Processando...' : 'Confirmar importação'}</button><button onClick={() => { setImportRows([]); setImportFile(null); setImportEmpresa('') }}>Cancelar prévia</button></div></>}
+      <div className="pagination">
+        <button disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Anterior</button>
+        <span>Página {page} de {pages} · {rows.length} registro(s)</span>
+        <button disabled={page >= pages} onClick={() => setPage(p => p + 1)}>Próxima</button>
+      </div>
+
+      {canImport && <div className="import-box">
+        <h3>Importação de dados do Mercado Livre</h3>
+        <p className="muted">Arquivos <b>CSV, TXT ou Excel</b> para carga manual, com prévia antes de processar.</p>
+        <div className="filter-inline">
+          <label>Empresa do lote
+            <select value={empresaLancamento} onChange={e => setEmpresaLancamento(e.target.value)}>
+              {empresas.map(e => <option key={e.id} value={e.id}>{e.nome}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="actions">
+          <label className="file-button">Importar CSV, TXT ou Excel
+            <input type="file" accept=".csv,.txt,.xlsx,.xls"
+              onChange={e => { const f = e.target.files?.[0]; if (f) prepareFile(f) }} />
+          </label>
+          <button disabled className="standby-button" title="Integração automática temporariamente desativada">
+            Integrador Mercado Livre — Em stand by
+          </button>
+          {isAdmin && <button onClick={renewMlToken104} disabled={refreshingMlToken}>
+            {refreshingMlToken ? 'Renovando token da empresa 104...' : 'Renovar token — empresa 104'}
+          </button>}
+        </div>
+        {importFile && <div className="notice">Arquivo: <b>{importFile.name}</b> · {importRows.length} linha(s).</div>}
+        {!!importRows.length && <>
+          <div className="table-wrap"><table>
+            <thead><tr>{Object.keys(importRows[0]).slice(0, 8).map(k => <th key={k}>{k}</th>)}</tr></thead>
+            <tbody>{importRows.slice(0, 8).map((r, i) =>
+              <tr key={i}>{Object.keys(importRows[0]).slice(0, 8).map(k => <td key={k}>{r[k]}</td>)}</tr>)}
+            </tbody>
+          </table></div>
+          <div className="actions">
+            <button className="primary" onClick={importManual} disabled={busy}>
+              {busy ? 'Processando...' : 'Confirmar importação'}
+            </button>
+            <button onClick={() => { setImportRows([]); setImportFile(null) }}>Cancelar prévia</button>
+          </div>
+        </>}
       </div>}
     </> : <>
       <div className="form-grid">
-        <label>Empresa do lançamento *<select value={lancamentoEmpresa} disabled={!!selected} onChange={e => setLancamentoEmpresa(e.target.value)}><option value="">Selecione a empresa</option>{empresas.map(e => <option key={e.id} value={String(e.id)}>{e.nome}</option>)}</select></label>
-        <label>Nº Requisição *<input inputMode="numeric" maxLength={7} value={form.nro_requisicao} onChange={e => setForm(f => ({ ...f, nro_requisicao: e.target.value.replace(/\D/g,'').slice(0,7) }))} placeholder="Até 7 dígitos" /></label>
-        <label>Data da compra *<input type="date" value={form.data_compra} onChange={e => setForm(f => ({ ...f, data_compra: e.target.value }))} /></label>
-        <label>Nº pedido/compra Mercado Livre<input value={form.ml_order_id} onChange={e => setForm(f => ({ ...f, ml_order_id: e.target.value }))} placeholder="Pedido Mercado Livre" /></label>
-        <label>Valor pago no cartão *<input inputMode="decimal" value={form.valor} onChange={e => setForm(f => ({ ...f, valor: e.target.value }))} placeholder="0,00" /></label>
-        <label>Nº do cartão<input inputMode="numeric" maxLength={4} value={form.ultimos_digitos_cartao} onChange={e => setForm(f => ({ ...f, ultimos_digitos_cartao: e.target.value.replace(/\D/g,'').slice(0,4) }))} placeholder="Últimos 4 dígitos" /></label>
-        <label>Observação<input maxLength={10} value={form.observacao} onChange={e => setForm(f => ({ ...f, observacao: e.target.value.slice(0,10) }))} placeholder="Até 10 caracteres" /></label>
-        <label>Nº Ordem de Compra (OC)<input inputMode="numeric" maxLength={7} value={form.nro_oc} onChange={e => setForm(f => ({ ...f, nro_oc: e.target.value.replace(/\D/g,'').slice(0,7) }))} placeholder="Opcional" /></label>
+        <label>Empresa *
+          <select value={empresaLancamento} onChange={e => setEmpresaLancamento(e.target.value)} disabled={!!selected}>
+            {empresas.map(e => <option key={e.id} value={e.id}>{e.nome}</option>)}
+          </select>
+        </label>
+        <label>Nº Requisição *
+          <input inputMode="numeric" maxLength={7} value={form.nro_requisicao}
+            onChange={e => setForm(f => ({ ...f, nro_requisicao: e.target.value.replace(/\D/g, '').slice(0, 7) }))}
+            placeholder="Até 7 dígitos" />
+        </label>
+        <label>Data da compra *
+          <input type="date" value={form.data_compra}
+            onChange={e => setForm(f => ({ ...f, data_compra: e.target.value }))} />
+        </label>
+        <label>Nº pedido/compra Mercado Livre *
+          <input value={form.ml_order_id}
+            onChange={e => setForm(f => ({ ...f, ml_order_id: e.target.value }))}
+            placeholder="Obrigatório" />
+        </label>
+        <label>Valor pago no cartão *
+          <input inputMode="decimal" value={form.valor}
+            onChange={e => setForm(f => ({ ...f, valor: e.target.value }))} placeholder="0,00" />
+        </label>
+        <label>Nº Ordem de Compra (OC)
+          <input inputMode="numeric" maxLength={7} value={form.nro_oc}
+            onChange={e => setForm(f => ({ ...f, nro_oc: e.target.value.replace(/\D/g, '').slice(0, 7) }))}
+            placeholder="Opcional" />
+        </label>
+        <label>Últimos 4 dígitos do cartão
+          <input inputMode="numeric" maxLength={4} value={form.ultimos_digitos}
+            onChange={e => setForm(f => ({ ...f, ultimos_digitos: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
+            placeholder="Opcional" />
+        </label>
+        <label>Observação (máx. {OBS_MAX})
+          <input maxLength={OBS_MAX} value={form.observacao}
+            onChange={e => setForm(f => ({ ...f, observacao: e.target.value.slice(0, OBS_MAX) }))} />
+        </label>
+        <label className="checkbox-line">
+          <input type="checkbox" checked={form.status_erp}
+            onChange={e => setForm(f => ({ ...f, status_erp: e.target.checked }))} />
+          <span>Lançado no ERP</span>
+        </label>
       </div>
-      {message && <div className={message.startsWith('Não') || message.startsWith('Nº') || message.startsWith('Informe') ? 'error-box' : 'notice'}>{message}</div>}
-      <div className="actions"><button className="primary" onClick={save} disabled={busy || !lancamentoEmpresa}>{busy ? 'Salvando...' : 'Salvar lançamento'}</button><button onClick={() => setMode('consulta')}>Cancelar</button></div>
-      <div className="notice"><b>Regra da OC:</b> se o Nº OC ficar em branco, o lançamento será salvo normalmente. O Nº OC poderá ser preenchido posteriormente pelo comprador ou pelo FATURAMENTO.</div>
-      {selected && <p className="tiny">Editando lançamento {selected.nro_requisicao} · ID {selected.id}</p>}
+
+      <div className="actions">
+        <button className="primary" onClick={save} disabled={busy}>
+          {busy ? 'Salvando...' : selected ? 'Atualizar lançamento' : 'Salvar lançamento'}
+        </button>
+        <button onClick={() => { setSelected(null); setMode('consulta') }}>Cancelar</button>
+      </div>
+
+      <div className="notice">
+        <b>Regra da OC:</b> se o Nº OC ficar em branco, o lançamento é salvo normalmente e a OC
+        pode ser preenchida depois por COMPRAS ou FATURAMENTO.
+      </div>
+      {selected && <p className="tiny">Editando requisição {selected.nro_requisicao} · ID {selected.id}</p>}
     </>}
   </section>
 }
