@@ -120,6 +120,7 @@ export function PurchasesPage({ profile, empresas }: Props) {
   const [pageSize, setPageSize] = useState(20)
   const [page, setPage] = useState(1)
   const [busy, setBusy] = useState(false)
+  const [refreshingMlToken, setRefreshingMlToken] = useState(false)
   const [message, setMessage] = useState('')
   const [isError, setIsError] = useState(false)
   const [selected, setSelected] = useState<CompraView | null>(null)
@@ -132,6 +133,27 @@ export function PurchasesPage({ profile, empresas }: Props) {
   const canCreate = permissions.criar
   const canEdit = permissions.editar
   const canImport = permissions.importar
+  const isAdmin = profile.is_admin || profile.role === 'ADMIN'
+
+  async function renewMlToken104() {
+    if (!isAdmin || refreshingMlToken) return
+    const confirmed = window.confirm('Autoriza executar agora a renovação controlada do token Mercado Livre da empresa 104? Nenhum pedido será importado.')
+    if (!confirmed) return
+    setRefreshingMlToken(true)
+    notificar('Executando renovação segura do token da empresa 104...')
+    const { data, error } = await supabase.functions.invoke('ml-refresh-token-104', { body: {} })
+    if (error) {
+      console.error('[ML 104] Falha na renovação:', error)
+      notificar('Não foi possível concluir a renovação. Verifique a sessão e os logs da função; nenhum pedido foi importado.', true)
+    } else if (data?.ok && data?.renewed) {
+      notificar(`Token da empresa 104 renovado e salvo. Nova expiração: ${new Date(data.expires_at).toLocaleString('pt-BR')}.`)
+    } else if (data?.code === 'TOKEN_ALREADY_VALID') {
+      notificar(`O token da empresa 104 já está válido até ${new Date(data.expires_at).toLocaleString('pt-BR')}.`)
+    } else {
+      notificar(data?.error || 'A renovação não foi concluída. Nenhum pedido foi importado.', true)
+    }
+    setRefreshingMlToken(false)
+  }
 
   function notificar(texto: string, erro = false) {
     setMessage(texto)
@@ -485,6 +507,9 @@ export function PurchasesPage({ profile, empresas }: Props) {
           <button disabled className="standby-button" title="Integração automática temporariamente desativada">
             Integrador Mercado Livre — Em stand by
           </button>
+          {isAdmin && <button onClick={renewMlToken104} disabled={refreshingMlToken}>
+            {refreshingMlToken ? 'Renovando token da empresa 104...' : 'Renovar token — empresa 104'}
+          </button>}
         </div>
         {importFile && <div className="notice">Arquivo: <b>{importFile.name}</b> · {importRows.length} linha(s).</div>}
         {!!importRows.length && <>
