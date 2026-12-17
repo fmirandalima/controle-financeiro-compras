@@ -133,7 +133,7 @@ export function PurchasesPage({ profile, empresas }: Props) {
   const canCreate = permissions.criar
   const canEdit = permissions.editar
   const canImport = permissions.importar
-  const isAdmin = profile.is_admin || profile.role === 'ADMIN'
+  const isAdmin = profile.is_admin
 
   async function renewMlToken104() {
     if (!isAdmin || refreshingMlToken) return
