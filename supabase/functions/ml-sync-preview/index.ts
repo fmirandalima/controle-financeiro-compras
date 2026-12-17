@@ -118,6 +118,34 @@ Deno.serve(async (req: Request) => {
       }, 409);
     }
 
+    // Verify the identity represented by the stored access token before querying orders.
+    // This is a read-only call and never exposes the token.
+    const identityResp = await fetch(`${ML_API}/users/me`, {
+      headers: { Authorization: `Bearer ${tokenRow.access_token}`, Accept: "application/json" },
+    });
+    if (!identityResp.ok) {
+      const identityBody = await identityResp.json().catch(() => ({}));
+      const upstreamMessage = typeof identityBody?.message === "string"
+        ? identityBody.message.slice(0, 240)
+        : null;
+      return json({
+        error: "O Mercado Livre recusou a validação da identidade do token.",
+        code: "ML_IDENTITY_CHECK_FAILED",
+        upstream_status: identityResp.status,
+        upstream_message: upstreamMessage,
+      }, 502);
+    }
+    const identity = await identityResp.json();
+    const actualUserId = String(identity?.id ?? "");
+    if (!actualUserId || actualUserId !== EXPECTED_BUYER_ID) {
+      return json({
+        error: "A identidade do token não corresponde à conta compradora configurada para a empresa 104.",
+        code: "ML_TOKEN_ACCOUNT_MISMATCH",
+        expected_buyer_id: EXPECTED_BUYER_ID,
+        actual_user_id: actualUserId || null,
+      }, 409);
+    }
+
     const allOrders: MlOrder[] = [];
     let offset = 0;
     let reportedTotal: number | null = null;
@@ -139,7 +167,24 @@ Deno.serve(async (req: Request) => {
         return json({ error: "Mercado Livre rejeitou o access token. Nenhuma renovação automática foi tentada.", code: "ML_TOKEN_REJECTED" }, 409);
       }
       if (!mlResp.ok) {
-        return json({ error: "Falha na consulta ao Mercado Livre", upstream_status: mlResp.status }, 502);
+        const upstreamBody = await mlResp.json().catch(() => ({}));
+        const upstreamMessage = typeof upstreamBody?.message === "string"
+          ? upstreamBody.message.slice(0, 240)
+          : null;
+        const cause = Array.isArray(upstreamBody?.cause)
+          ? upstreamBody.cause.slice(0, 3).map((item: { code?: string; message?: string }) => ({
+              code: typeof item?.code === "string" ? item.code.slice(0, 80) : null,
+              message: typeof item?.message === "string" ? item.message.slice(0, 180) : null,
+            }))
+          : [];
+        return json({
+          error: "Falha na consulta ao Mercado Livre",
+          code: "ML_ORDERS_SEARCH_REJECTED",
+          upstream_status: mlResp.status,
+          upstream_message: upstreamMessage,
+          upstream_cause: cause,
+          verified_user_id: EXPECTED_BUYER_ID,
+        }, 502);
       }
 
       const payload = await mlResp.json();
